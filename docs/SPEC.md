@@ -14,7 +14,7 @@
   - **→ O*n***: an open point with a recommendation (§16). Not decided.
 - **Change rule:** a later decision overrides an earlier one, but every conflict is pointed out to the user before it is recorded. Update this file and `CLAUDE.md` together.
 - "Manager" means the **Menu manager** role. **M/A** in tables means "managers and admins".
-- Names in examples (`tv.example.com`, "Burgers board", "Downtown #12", code "ABCD") are illustrations only.
+- Names in examples (`tv.example.com`, "Burgers board", "Downtown #12", code `ABCD-EFGH`) are illustrations only.
 
 ## Contents
 1. Overview
@@ -68,7 +68,7 @@ one PostgreSQL instance are ample; no clustering is planned (derived).
 - **Nothing is forgotten.** The history log uses snapshot references and, like old image versions and
   thumbnails, is kept forever.
 - **Neutral texts on TVs.** Customers see "No menu assigned", never internal terms like "slot".
-- **Multilingual.** English and Russian; more languages through translation files.
+- **Multilingual.** English, Russian and Kyrgyz; more languages through translation files.
 
 ---
 
@@ -99,7 +99,7 @@ one PostgreSQL instance are ample; no clustering is planned (derived).
 | **Dismissed device** | An Android ID whose registration requests are refused until an Admin un-dismisses it. |
 | **Code** | Short code shown on the TV while it registers: the first **8 characters** of its public-key fingerprint in **Base32** (A–Z, 2–7, upper case), shown in two groups, e.g. `ABCD-EFGH`. The GUI shows the same code, so people can match a request to a physical TV. The **cert code** identifies a TV's certificate the same way (from the certificate's key). |
 | **Android ID** | `Settings.Secure.ANDROID_ID`. Survives app reinstalls and data clears; changes only on a factory reset; depends on the APK signing key. |
-| **Display info** | Rotation, TV name, store name, franchise name. Sent by the server; persisted on the TV. |
+| **Display info** | Rotation, TV language, TV name, store name, franchise name. Sent by the server; persisted on the TV. |
 | **Assignment state** | Persisted on the TV: assigned / none / slot archived. |
 | **Diagnostic overlay** | Small text box in the bottom-right corner, over a placeholder: franchise, store, TV name, status text. |
 | **Text fallback** | Full-screen text with the same information, used when there is no placeholder for the TV's orientation. |
@@ -181,6 +181,8 @@ Android TV ── TLS :8443, tv.example.com (private CA, client certificates) �
 - The **root CA key** and the **server intermediate key** are never on the server. They are kept offline.
 - Image files are **never changed in place** (derived): every upload is a new file, versions reference
   files, and whole-set versions share files.
+- The server computes each image file's **SHA-256 hash** once at upload and stores it with the file. The
+  TV protocol identifies images by this hash (§10.3).
 - Folder layout and file naming inside the mounts: (impl.).
 
 ### 3.7 Server configuration (derived)
@@ -224,7 +226,7 @@ The server needs at least:
   token's `roles` claim.
 - A user in both groups gets Admin rights. A user in neither group sees the **Not authorized** page.
 - Both roles see **all franchises**, including archived entities.
-- The user recorded in history entries and in created/updated fields is the **Entra identity**: object
+- The user recorded in history entries (and so in "Created / Last changed") is the **Entra identity**: object
   ID plus display name at the time.
 
 ### 4.2 Permissions
@@ -236,7 +238,7 @@ The server needs at least:
 | Images: upload, replace, remove (optional sizes), rollback | ✓ | ✓ |
 | Placeholder: upload, replace, remove (sizes or whole set), rollback | ✓ | ✓ |
 | Pending TVs: register (sign the certificate) | ✓ | ✓ |
-| TVs: edit store, rotation, name, description | ✓ | ✓ |
+| TVs: edit store, rotation, language, name, description | ✓ | ✓ |
 | Assign / unassign a slot on a TV | ✓ | ✓ |
 | Move a store (→ franchise), slot (→ franchise) or TV (→ store) | ✓ | ✓ |
 | Archive / un-archive anything (franchises, stores, TVs, slots) | ✓ | ✓ |
@@ -296,6 +298,8 @@ The logical model. The physical schema is an implementation decision (§15).
   clash, the **Move** and **Un-archive** dialogs let the user change the name in the same step (logged
   as `renamed`).
 - Every entity carries a **revision number** for optimistic locking (§12.1).
+- **Created / last changed** (time + user) are **not stored fields**: the GUI reads them from the
+  history log (§12.1).
 
 ### 5.2 Franchise
 | Field | Notes |
@@ -326,7 +330,6 @@ Owns its stores, its image-slots and up to two placeholder sets (landscape, port
 | orientation | landscape \| portrait. **Locked at creation**, can never be changed. |
 | status | active \| archived |
 | version | the current entry of its version register; bumped on every image change (upload, replace, remove, rollback) |
-| created / updated | timestamp + user |
 | revision | optimistic locking |
 
 - Holds images in **its own orientation only**, one per size: **1080p required** (from creation on),
@@ -359,6 +362,7 @@ Owns its stores, its image-slots and up to two placeholder sets (landscape, port
 | store | required. Cleared **only** on revoked records whose store was deleted; the GUI then shows "Store: *deleted*". |
 | franchise | not stored: the store's franchise |
 | rotation | 0° / 90° / 180° / 270°; set by a manager or admin |
+| language | System default \| English \| Русский \| Кыргызча; default "System default"; set by a manager or admin (§11.13) |
 | slot | optional; when it can be set and when it is cleared: §6.6 |
 | status | active \| archived \| revoked \| expired |
 | resolution | panel resolution reported by the TV at registration; refreshed on re-key; read-only |
@@ -596,6 +600,7 @@ re-check when they reconnect (§10.3).
 | Change store (move) | M/A | active; active target store; unique name there (or rename) | `moved` (+ `renamed`) → `slot_unassigned` if it had a slot; `slot_assigned` if a new slot was picked in the same dialog | display info changed; assignment changed; placeholder changed if the franchise changed |
 | Change rotation, same orientation | M/A | active | `rotation_changed` | display info changed (re-render, no download) |
 | Change rotation, other orientation | M/A | active | `rotation_changed` → `slot_unassigned` if it had a slot | display info changed; assignment changed; placeholder changed |
+| Change language | M/A | active | `language_changed` (old → new) | display info changed |
 | Assign / change slot | M/A | active; valid slot (§6.6) | `slot_assigned` (old slot or none → new slot) | assignment changed |
 | Unassign slot | M/A | active; has a slot | `slot_unassigned` | assignment changed |
 | Archive | M/A | active | `archived` | TV archived |
@@ -714,7 +719,7 @@ re-check when they reconnect (§10.3).
   | 1280×800 | 1080p | any | 1080p (TV downscales, black bars) | no |
 
 - Placeholders use the same rule, from the set of the TV's orientation.
-- The server serves images **upright, as uploaded**, labelled with their version. There is no
+- The server serves images **upright, as uploaded**, labelled with their **file hash** (§10.3). There is no
   server-side rotation or resizing.
 - The **TV rotates** the image to its rotation (0/90/180/270, received from the server), **scales** it
   to the screen and shows it full-screen. Panels that aren't exactly 16:9 get **black bars**: the image
@@ -767,6 +772,7 @@ re-check when they reconnect (§10.3).
 | `slot_assigned` | TV | old slot (or none) → new slot |
 | `slot_unassigned` | TV | old slot → none |
 | `rotation_changed` | TV | e.g. 0° → 90° |
+| `language_changed` | TV | e.g. System default → Кыргызча |
 | `registered` | TV. References the request code; name, store and rotation are part of this entry. A slot set at registration is logged as `slot_assigned`, caused by `registered`. | — |
 | `revoked` | TV, by an Admin; also when caused by a deletion | — |
 | `certificate_expired` | TV; by the System when the expiry date passes | — |
@@ -917,7 +923,7 @@ TVs authenticate with **client certificates** (mutual TLS). The server runs the 
 4. The request appears in the GUI under **Pending** with the same code, so the user can match request
    and physical TV.
 5. A manager or admin checks the code on the TV's screen and **registers** it: name, description,
-   store, rotation and, optionally, a slot. The server **signs the certificate**.
+   store, rotation, language and, optionally, a slot. The server **signs the certificate**.
 6. The server pushes **"approved"** with the signed certificate. The TV closes the stream, stores the
    certificate, and from then on authenticates with it (main SSE connection, re-check, §10). A
    successful registration also clears the TV's **revoked flag**.
@@ -954,7 +960,7 @@ A request whose Android ID belongs to an **active or archived** TV.
   app reinstalled). A factory reset gives a new Android ID, so that device shows up as a new pending
   device instead.
 - **Where it appears**: **not** under Pending, but on that **TV's detail page**: "A device with this
-  Android ID is requesting a new certificate — code ABCD". It is also listed under Dashboard → **Needs
+  Android ID is requesting a new certificate — code ABCD-EFGH". It is also listed under Dashboard → **Needs
   attention** while it waits.
 - **Approval**: a manager or admin checks the code on the physical TV and clicks **Replace
   certificate**:
@@ -1069,8 +1075,8 @@ A request whose Android ID belongs to an **active or archived** TV.
 | Time | none | The server time. Used when the main connection fails. |
 | Main stream (SSE) | required | Events (§10.2) and heartbeats. |
 | State (re-check) | required | §10.3 |
-| Menu image | required | The TV's current menu image, labelled with its version; refused if the TV is archived, has no slot, or its slot is archived. |
-| Placeholder image | required | The placeholder for the TV's orientation and size class, labelled with its version; never refused for slot reasons. |
+| Menu image | required | The TV's current menu image, labelled with its file hash; refused if the TV is archived, has no slot, or its slot is archived. |
+| Placeholder image | required | The placeholder for the TV's orientation and size class, labelled with its file hash; never refused for slot reasons. |
 | Certificate renewal | required | New key / request → signed certificate (kept as the pending renewal). |
 | Reports | required | Menu visible / hidden; permissions (§10.7). |
 | APK | required | The latest app version (§11.12). |
@@ -1088,7 +1094,7 @@ certificate. Events are **notifications, not pointers to files**:
 |---|---|
 | **image changed** | its slot's images changed: upload, replace, remove, rollback |
 | **assignment changed** | it got a different slot, or its slot was unassigned |
-| **display info changed** | its rotation, its name, its store's name or its franchise's name changed (TV renamed / rotated / moved to another store; store renamed / moved to another franchise; franchise renamed) |
+| **display info changed** | its rotation, language, name, its store's name or its franchise's name changed (TV renamed / rotated / language changed / moved to another store; store renamed / moved to another franchise; franchise renamed) |
 | **slot archived** | its slot was archived |
 | **slot un-archived** | its slot was un-archived |
 | **placeholder changed** | its franchise's set for its orientation was uploaded, replaced, removed (a size or the whole set) or rolled back; **or** its placeholder set changed: the TV or its store moved to another franchise, or its rotation changed across orientations |
@@ -1103,24 +1109,34 @@ certificate. Events are **notifications, not pointers to files**:
 ### 10.3 Re-check
 - On **every (re)connect** and **after every SSE notification**, the TV asks for its state:
   - archived or not;
-  - slot state (assigned / none / slot archived) and slot version;
-  - placeholder version for its orientation (or none);
+  - slot state (assigned / none / slot archived);
+  - **menu image**: the **SHA-256 hash of the exact file** the TV would be served (its slot's current
+    version, its size class), or "none";
+  - **placeholder**: the hash of the exact placeholder file it would be served, or "none";
   - display info;
   - latest app version.
 - The server identifies the TV by its client certificate.
 - The TV compares this with what it has and downloads what changed. This also covers events missed while
   disconnected.
+- **Why hashes, not version numbers**: versions are counted per slot (and per placeholder set), so two
+  slots can be at the same number: a TV moved from slot A v3 to slot B v3, or to another franchise's
+  placeholder, would wrongly keep its image. A file hash identifies the exact file. It also covers a
+  changed size class after a re-key, and avoids downloads when only a size the TV doesn't use changed,
+  or when the same file returns (rollback, the same image in another slot). Version numbers stay in the
+  version register and the GUI.
 
 ### 10.4 Downloads
-- **Menu image**: if the cached version differs (or there is none), the TV asks for "my menu image". The
+- **Menu image**: if the hash differs from its cached file's (or it has none), the TV asks for "my menu image". The
   server refuses if the TV is archived, has no slot, or its slot is archived. Otherwise it picks the TV's
   slot, the current version and the size class (§7.5), and returns the file as uploaded, labelled with
-  its version.
+  its hash.
 - **Placeholder**: the same, through its own request; never refused for slot reasons. (derived) If the
   franchise has no set for the TV's orientation, the answer is "none" and the TV drops its cached
   placeholder.
 - The TV writes every download to a **temporary file** and swaps it in only when complete: a broken
-  download never replaces a working menu. Failed downloads are retried with the usual backoff.
+  download never replaces a working menu. Before the swap, the TV computes the file's hash and checks it
+  against the expected one: a truncated or corrupted download is discarded and retried. Failed downloads
+  are retried with the usual backoff.
 - **While a replacement is on its way** (new version, another slot, changed placeholder), the TV **keeps
   showing the current image** until the replacement is complete. It drops an image at once only when
   keeping it would be wrong:
@@ -1142,7 +1158,7 @@ certificate. Events are **notifications, not pointers to files**:
 ### 10.6 How the TV reacts
 | Event / re-check result | TV reaction |
 |---|---|
-| image changed | after 0–60 s, download the new version; swap it in when complete |
+| image changed | re-check; if the menu hash differs, after 0–60 s download the new file; swap it in when complete and verified |
 | assignment changed → new slot | download the new slot's image; keep showing the current image until the new one is complete |
 | assignment changed → none | assignment state "none"; show the placeholder with "No menu assigned"; (derived) drop the cached menu image |
 | display info changed | store the new display info; re-render (rotation within an orientation: re-render the cached image, no download) |
@@ -1181,6 +1197,10 @@ certificate. Events are **notifications, not pointers to files**:
 - **Foreground service**: the connection, downloads, reporting and timers run in it. "Foreground" means
   high priority, not visible: it has no screen, and Android keeps it alive while another app is on
   screen. So the TV stays **online** and keeps receiving updates while someone is in the settings.
+- **Service type "special use"**: Android 14+ requires a declared foreground-service type, and Android
+  15 limits the "data sync" type to 6 hours a day (the TV would then go offline daily). The service is
+  declared as **special use**, which has no time limit. Play-store review of that type doesn't apply:
+  the APK is sideloaded. No effect on Android 11–13.
 - **Screen kept on** while the app's screen is shown (no permission needed). Some brands have their own
   "auto power off without remote input" setting, which must be switched off once on the TV.
 - **Online** means: the TV is on (or in a standby that keeps the network), has network, and the service
@@ -1216,15 +1236,15 @@ Bringing a screen to the front needs "Display over other apps"; a foreground ser
 | **Revoked** flag | revocation detected | **only** by a successful registration |
 | **Archived** flag | the server says the TV is archived | the server says it's un-archived; wipe |
 | **Assignment state**: assigned / none / slot archived | from the server | wipe |
-| **Display info**: rotation, TV, store and franchise names | from the server, at registration and on every change | wipe |
-| Cached **menu image** + its version | a download completes | TV archived; slot archived; slot unassigned (derived); wipe |
-| Cached **placeholder** + its version | a download completes | replaced by a new one; no set any more; wipe |
+| **Display info**: rotation, TV language, TV, store and franchise names | from the server, at registration and on every change | wipe |
+| Cached **menu image** + its hash | a download completes and is verified | replaced by a new one; TV archived; slot archived; slot unassigned (derived); wipe |
+| Cached **placeholder** + its hash | a download completes and is verified | replaced by a new one; no set any more ("none"); TV moved to another franchise; orientation changed; wipe |
 | **Last known server time** | every server response (forward only) | never (derived) |
 | Downloaded APK (derived) | download completes | after installing (derived) |
 
 - All of this survives reboots.
 - **Offline**: while the server is unreachable, the TV keeps showing the right cached image (menu or
-  placeholder), also after a reboot. Both caches are updated the same way: SSE event, or the version
+  placeholder), also after a reboot. Both caches are updated the same way: SSE event, or the hash
   check on reconnect.
 - "Dismissed" is **not** persisted: the TV retries on its next app start.
 - "Slot archived" is kept in the assignment state; there is no separate flag.
@@ -1296,8 +1316,8 @@ The event-by-event reactions are in §10.6. In addition:
 - If both the TV and its slot are archived, **"Display inactive"** wins.
 - A TV that is **offline** when it or its slot is archived keeps showing its menu until it reconnects,
   then catches up through the re-check.
-- **Display info** comes with the registration and with every later change of rotation, TV name, store
-  name or franchise name.
+- **Display info** comes with the registration and with every later change of rotation, language, TV
+  name, store name or franchise name.
 
 ### 11.9 Wiping data
 | Situation | Cleared | Kept | Then |
@@ -1331,7 +1351,7 @@ The event-by-event reactions are in §10.6. In addition:
   re-check when they reconnect.
 - The TV downloads the APK **in the background** (after a random 0–10 minute wait) while the menu keeps
   showing.
-- The TV then shows a small **"Update available"** note in its corner. Android's install dialog opens
+- The TV then shows a small **"Update available"** note in the **bottom-left corner** (§11.7). Android's install dialog opens
   **only when someone presses OK** on the remote while the menu is on screen; it never pops up by
   itself and covers the menu.
 - Needs the one-time **"Install unknown apps"** permission.
@@ -1343,10 +1363,17 @@ The event-by-event reactions are in §10.6. In addition:
   Needs attention.
 
 ### 11.13 Languages
-- The app is **multilingual**: **English and Russian** as the baseline.
+- The app is **multilingual**: **English, Russian and Kyrgyz**.
 - All user-facing texts live in **translation files**, so more languages can be added without code
   changes.
-- The language follows the **TV's system language**; unsupported languages fall back to **English**.
+- Each TV has a **language** setting, edited in the GUI (§12.6): **System default** (the default),
+  English, Русский or Кыргызча. Many TV models don't offer Kyrgyz in their own settings, so this is the
+  way to get Kyrgyz on them.
+- "System default" follows the **TV's system language**; unsupported languages fall back to **English**.
+- The setting is part of the **display info**: sent at registration and on every change, persisted, so
+  a change shows at once and survives reboots. Before registration (registration screens) the TV uses
+  its system language.
+- There is no language selector in the TV app itself.
 
 ### 11.14 First-time TV setup (checklist)
 1. Sideload the APK once (USB or adb).
@@ -1371,7 +1398,8 @@ The event-by-event reactions are in §10.6. In addition:
 ### 12.1 General conventions
 - **Screens**: Login, Dashboard, Franchises (with a Placeholder tab), Stores, TVs, Pending
   registrations, Image-slots, History, App updates (Admin only).
-- **App shell**: a top bar with the app name and the user + role menu; a left sidebar with Dashboard,
+- **App shell**: a top bar with the app name, the **language selector** and the user + role menu; a
+  left sidebar with Dashboard,
   Franchises, Stores, TVs, Pending (with a count badge), Image-slots, History, and App updates (Admins
   only).
 - **List pages**: search, filters, a "show archived" toggle and a "+ New" button; rows open detail
@@ -1379,6 +1407,9 @@ The event-by-event reactions are in §10.6. In addition:
 - **Detail pages**: breadcrumbs; a header with the actions (Edit / Move… / Archive / Delete); tabs
   below. Archived (frozen) entities show only Un-archive / Delete.
 - **Archived rows** are greyed out and hidden unless "show archived" is on.
+- **Created / Last changed** (time + user) on the detail pages of franchises, stores, slots and TVs,
+  taken from the history log: the first entry (for TVs: `registered`) and the latest entry about that
+  entity.
 - **Times** are stored in UTC and shown in the **viewer's local time zone**, formatted per the GUI
   language.
 - **Optimistic locking**: every entity carries a revision number. A save based on an outdated revision
@@ -1395,14 +1426,15 @@ The event-by-event reactions are in §10.6. In addition:
   - changing a TV's store or its rotation across orientations: the slot will be unassigned;
   - image rollback / remove warnings (§7.3);
   - deleting an archived TV, store or franchise: archived TVs get their certificates revoked (derived).
-- **Language**: the browser's language; **English and Russian**, all texts in translation files;
-  unsupported languages fall back to **English**.
+- **Language**: **English, Russian and Kyrgyz**; all texts in translation files. See §12.14.
 
 ### 12.2 Login and session screens
 - **Login page**: a single **"Sign in with Microsoft"** button (Entra, own tenant); no local passwords.
-  After sign-in → the Dashboard, or the originally requested page.
+  After sign-in → the Dashboard, or the originally requested page. The **language selector** is centred
+  **below the button**, in the lower half of the screen (§12.14).
 - **Not authorized page**, for users in neither group: shows the signed-in account, advises asking IT
-  to be added to the appropriate group, and offers Sign out.
+  to be added to the appropriate group, and offers Sign out. The language selector is centred below
+  the Sign out button, as on the login page.
 - **User menu** (top right): name, role, Sign out.
 
 ### 12.3 Dashboard
@@ -1419,9 +1451,10 @@ The event-by-event reactions are in §10.6. In addition:
 - **Needs attention** list (offline TVs are **not** included; they have their own card and list):
   - **active** TVs with no slot, or with an archived slot;
   - slots whose TVs get a fallback size (§7.3);
-  - franchises with an **active** TV that is **showing the text fallback** (no slot, slot archived, or
-    menu not downloaded yet) because there is no placeholder set for its orientation. Placeholders are
-    optional: a franchise whose TVs all show their menus isn't flagged;
+  - franchises with an **active** TV that has **no slot or an archived slot** while the franchise has
+    **no placeholder set** for that TV's orientation (so it shows the text fallback). Placeholders are
+    optional: a franchise whose TVs all have active slots isn't flagged. ("Menu not downloaded yet"
+    isn't counted: the server can't see it, and it lasts seconds);
   - active stores, slots or TVs under an **archived franchise**;
   - **archived TVs still connecting** (online now, or seen within the last 7 days): the only entry about
     non-active TVs;
@@ -1467,7 +1500,7 @@ The event-by-event reactions are in §10.6. In addition:
   - "Show archived" also shows **revoked** and **expired** TVs. Inactive rows show their state:
     Archived / Revoked / Expired.
 - **Detail page**, tabs **Overview** and **History**:
-  - **Display**: rotation; slot (**Change slot** / **Unassign**); **serving info**: size, orientation,
+  - **Display**: rotation; language; slot (**Change slot** / **Unassign**); **serving info**: size, orientation,
     version and a thumbnail of the image the TV currently gets.
   - **Device**: connection (+ menu visible / hidden), last seen, **resolution**, **Android ID**,
     **device model**, app version, permissions (auto-start, install updates), cert code, cert expiry,
@@ -1476,7 +1509,7 @@ The event-by-event reactions are in §10.6. In addition:
     while the TV is online.
   - Description.
 - **Resolution** is reported by the TV; it is read-only in the GUI and never set by users.
-- **Edit** (managers and admins): name, description, store, rotation, slot.
+- **Edit** (managers and admins): name, description, store, rotation, **language**, slot.
   - **Changing the store unassigns the slot** by default (the TV shows "No menu assigned"); the dialog
     may offer picking a new slot right away.
   - **Changing rotation across orientations** (0°/180° ↔ 90°/270°) also **unassigns the slot**; within
@@ -1504,10 +1537,11 @@ Used in the Register dialog and in TV edit.
 - **Pending tab**: code, **Android ID**, first seen, resolution, device model, Android version, network
   address. Actions **Register** and **Dismiss** (managers and admins).
 - **Register dialog**: a hint to check the code on the TV's screen; name, description, store,
-  orientation picker, slot picker (optional), resolution (reported, read-only).
+  orientation picker, slot picker (optional), language ("System default" preselected), resolution
+  (reported, read-only).
 - **Dismissed tab**: code, Android ID, device model, date, dismissed by; **Un-dismiss** (Admin only).
 - Re-key requests are **not** listed here (they appear on the TV's detail page), unless their old record
-  was revoked or deleted (§9.7).
+  was revoked, deleted or expired (§9.7).
 
 ### 12.9 Image-slots
 - **List**: preview thumbnail, name, franchise, orientation, sizes present (1080 / 768 / 720), TV count,
@@ -1554,6 +1588,22 @@ Used in the Register dialog and in TV edit.
 | Another app on screen | "Online · menu hidden (another app open)" | (the other app) |
 | Revoked TV | "Revoked" / "revoked, scheduled for deletion" | Register button |
 | Expired TV | "Expired" | registration screen with a new code |
+
+### 12.14 Language selector
+- **Languages**: English, Russian and Kyrgyz, each listed under its own name: "English", "Русский",
+  "Кыргызча".
+- **Where**:
+  - **Login page**: centred **below the "Sign in with Microsoft" button**, in the lower half of the
+    screen. The Not authorized page has it the same way, below Sign out.
+  - **Admin panel**: in the **top bar**, next to the user menu.
+- **Applied immediately**: all texts, dates and number formats switch in place, **without a page
+  reload**; unsaved input in open forms and dialogs is kept.
+- **Remembered per browser** (stored in the browser, not on the server), so it works before sign-in and
+  survives sign-out and session expiry. Not tied to the user account.
+- **Default** until a choice is made: the browser's language; unsupported languages fall back to
+  **English**.
+- **History content isn't translated**: names, descriptions and user names stay as recorded; action
+  labels (e.g. "renamed") are shown in the chosen language.
 
 ---
 
@@ -1628,7 +1678,11 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | Registration code | Prefix of the certificate fingerprint | Prefix of the public-key fingerprint (no certificate exists yet) |
 | TV's check of the server certificate | Validity dates ("not before" and "not after") against the last known server time | Only "not after"; "not before" ignored, since the lagging time would lock TVs out after a server certificate renewal |
 | "Placeholder changed" on the TV | Drop the cached placeholder, then fetch the new one | Keep showing it until the replacement is complete; drop it at once only if the set was removed, the TV moved to another franchise, or its orientation changed |
-| Dashboard: missing placeholder | Franchise has TVs of an orientation without a set | Only while an active TV actually shows the text fallback for lack of a set |
+| Dashboard: missing placeholder | Franchise has TVs of an orientation without a set | Only while an active TV has no slot or an archived slot and there is no set for its orientation |
+| GUI language | Follows the browser's language; English and Russian | Selectable on the login page and in the top bar, applied immediately, remembered per browser; browser language is the default. Kyrgyz added (GUI and TV app) |
+| TV app language | Follows the TV's system language only | Per-TV language setting in the GUI ("System default" keeps the old behaviour), sent with the display info |
+| TV image identity in the protocol | Version numbers | SHA-256 hash of the exact file (versions are per slot and can coincide) |
+| Created / updated | Fields on slots only | "Created" and "Last changed" on all detail pages, read from the history log |
 | Thumbnails | History thumbnails only | One per uploaded file, made at upload; used for history entries and as GUI previews |
 
 ### 14.2 Rejected alternatives
