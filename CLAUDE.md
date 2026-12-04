@@ -5,7 +5,8 @@ Digital menu boards. Three parts:
 2. **Server** — API, database, image storage.
 3. **Web admin GUI** — manages franchises, stores, TVs, image-slots.
 
-Status: design phase. **Do not write code until the user explicitly says so.**
+Status: planning and design **finished** (2026-12-04); implementation not started. **Do not write code
+until the user explicitly says so.**
 When a later decision conflicts with an earlier one, the later one wins — but always point out
 the conflict to the user (what it overrides) before recording it.
 
@@ -19,7 +20,8 @@ its franchise is derived from the store). Image-slots and placeholder sets belon
 
 - **Franchise, store, image-slot and TV each have a `name` field** and an optional `description`.
 - **All entity IDs are UUIDs** (never reused — required for history-log snapshot references).
-- **Names are unique** (case-insensitive) within their scope: franchises globally; stores and slots
+- **Names are unique** (case-insensitive, **full Unicode case folding** incl. Cyrillic — also for
+  name search) within their scope: franchises globally; stores and slots
   within their franchise; TVs within their store. Archived entities count; revoked and expired TV
   records don't. Moves are checked too: on a clash, the **Move dialog lets you change the name** in
   the same step (logged as `renamed`), as does the un-archive dialog.
@@ -255,7 +257,10 @@ Cascaded effects are logged **one entry per affected entity**, linked to the tri
 Certificate-based (mutual TLS, server-side CA).
 
 ### Registration
-1. On first launch the TV generates a key pair + certificate request.
+1. On first launch the TV generates a key pair + certificate request. All TV keys (registration and
+   renewals) are **EC P-256**, generated in the **Android Keystore** (non-exportable, usually
+   hardware-backed), **without Keystore validity dates** (they'd be checked against the TV's clock);
+   clearing app data / reinstalling deletes them (→ re-key flow).
 2. The TV contacts the server; an unknown TV's request is logged as **pending**.
 3. While pending, the TV shows a short code on screen (prefix of its **public-key fingerprint** — there
    is no certificate yet): **8 Base32 characters** (A–Z, 2–7, upper case) in two groups, e.g.
@@ -390,7 +395,8 @@ Certificate-based (mutual TLS, server-side CA).
     same** (name, store, rotation, slot, history). **Device model and resolution are refreshed** from
     the request. Logged as `certificate_replaced`.
   - **Disabled while the old TV is online** — a genuine re-key can't still be online with the old
-    certificate, so the request must be forged or cloned.
+    certificate, so the request must be forged or cloned. "Online" here = a connection with the old
+    certificate is **open right now** (no 5-minute grace period).
   - On the TV it is **indistinguishable from a pending registration** (same request ID + SSE stream;
     nothing else happens on the TV — no flags, no message). The existing TV record isn't touched.
   - Expires after **7 days** without contact (logged as `request_expired`); **can't be dismissed**.
@@ -476,6 +482,8 @@ Certificate-based (mutual TLS, server-side CA).
 
 ### Running on the TV
 - **No device owner mode, no kiosk lock**: Home and the TV's own (OEM) settings stay reachable.
+- **Android app backup disabled**, so app data can't be restored onto another device (accidental
+  clone).
 - **Screen kept on** while the menu is shown (no permission needed). Some brands' own "auto power off
   without remote input" setting must be switched off once on the TV.
 - Connection, downloads, reporting and timers run in a **foreground service** (high priority, no
@@ -791,7 +799,8 @@ Image-slots, History, App updates (Admin only).
 ## Languages (AGREED)
 - **Both the web GUI and the TV app are multilingual**: **English, Russian and Kyrgyz**.
 - All user-facing texts live in **translation files**, so further languages can be added later
-  without code changes.
+  without code changes. The **admin API never sends finished text**: messages are **codes with
+  parameters**, rendered by the GUI in the chosen language.
 - **TV app**: each TV has a **language** setting edited in the GUI — **System default** (default),
   English, Русский, Кыргызча (many TVs don't offer Kyrgyz in their own settings). Sent as part of the
   display info (shown at once, persisted); logged as `language_changed`. "System default" follows the
@@ -825,7 +834,8 @@ Image-slots, History, App updates (Admin only).
 - **Expected scale**: under two dozen stores, about a dozen TVs each (≈ 300 TVs) for the next 5 years —
   one Go server and one Postgres are ample.
 - Docker **health checks** and an **automatic restart policy** for all containers; server logs go to
-  standard output (collected by Docker).
+  standard output (collected by Docker), with **log rotation** set in Docker Compose for all
+  containers (e.g. 10 × 50 MB) — Docker's default never deletes logs.
 - **Docker Compose** with three containers: `server` (Go), `frontend` (web server serving the built
   React app), `db` (Postgres).
 - **Bind mounts** for persistent data:

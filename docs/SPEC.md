@@ -136,7 +136,9 @@ one PostgreSQL instance are ample; no clustering is planned (derived).
 | `db` | PostgreSQL | none |
 
 - All containers have **Docker health checks** and an **automatic restart policy**.
-- Server logs go to **standard output** and are collected by Docker.
+- Server logs go to **standard output** and are collected by Docker, with **log rotation** set in
+  Docker Compose for all containers (e.g. 10 files × 50 MB): Docker's default keeps logs forever and
+  would eventually fill the disk. (Technical logs only; the history log stays in the database forever.)
 
 ### 3.3 Network
 ```
@@ -292,7 +294,8 @@ The logical model. The physical schema is an implementation decision (§15).
 - **All entity IDs are UUIDs**, never reused. History snapshot references depend on this.
 - Franchise, store, image-slot and TV each have a **`name`** (required) and an optional
   **`description`**.
-- **Names are unique**, compared case-insensitively, within their scope:
+- **Names are unique**, compared case-insensitively with **full Unicode case folding** (Cyrillic
+  included, e.g. Ң/ң, Ө/ө, Ү/ү; the same for name search), within their scope:
 
   | Entity | Unique within | Counted for uniqueness | Not counted |
   |---|---|---|---|
@@ -612,7 +615,7 @@ re-check when they reconnect (§10.3).
 | Unassign slot | M/A | active; has a slot | `slot_unassigned` | assignment changed |
 | Archive | M/A | active | `archived` | TV archived |
 | Un-archive | M/A | archived; if its store is archived, pick an active one (= move) | `unarchived` (+ move entries) | TV un-archived (+ the move's events) |
-| Replace certificate (re-key) | M/A | waiting re-key request; code checked; TV **not online**; also allowed when archived | `certificate_replaced` (old cert code → new cert code) | "approved" + certificate on the request stream; connections using the old certificate are closed |
+| Replace certificate (re-key) | M/A | waiting re-key request; code checked; **no connection with the old certificate open right now**; also allowed when archived | `certificate_replaced` (old cert code → new cert code) | "approved" + certificate on the request stream; connections using the old certificate are closed |
 | Revoke | Admin | active | `revoked` → `slot_unassigned` if it had a slot | certificate revoked; connection closed |
 | Delete (archived TV) | Admin | archived | `revoked` ("scheduled for deletion") → `slot_unassigned` if it had a slot; later `deleted` by System | certificate revoked; connection closed |
 | Delete (expired TV) | Admin | expired | `deleted` | — |
@@ -928,7 +931,12 @@ TVs authenticate with **client certificates** (mutual TLS). The server runs the 
 
 ### 9.5 Registration
 1. On first launch (or after a wipe), the TV generates a **key pair** and a **certificate request** and
-   persists both.
+   persists both. Every TV key (registration and each renewal) is an **EC P-256** key generated in the
+   **Android Keystore**: on most devices hardware-backed, and the private key **can't be exported**,
+   not even by our app. Keys are created **without Keystore validity dates** (those would be checked
+   against the TV's own clock, which is never trusted); validity comes only from the certificates,
+   judged by server time. Clearing the app's data or reinstalling it deletes the key too (= the "lost
+   key pair → re-key request" case, §9.7).
 2. It sends the request to the **registration endpoint**, together with its **Android ID**, device
    model, Android version, **panel resolution** (and app version). The server returns a **request ID**.
 3. The TV opens an **SSE stream for that request ID** on the registration endpoint. While it waits, it
@@ -984,7 +992,9 @@ A request whose Android ID belongs to an **active or archived** TV.
   - **device model and resolution are refreshed** from the request;
   - logged as `certificate_replaced` (old cert code → new cert code).
 - **Disabled while the old TV is online**: a genuine re-key can't still be online with the old
-  certificate, so such a request must be forged or cloned.
+  certificate, so such a request must be forged or cloned. Here "online" means **a connection with the
+  old certificate is open right now**, without the Dashboard's 5-minute grace period, so the button is
+  enabled as soon as the old connection is gone.
 - **On the TV** it is **indistinguishable from a pending registration**: same request ID and SSE
   stream; no flags, no message. The existing TV record isn't touched until approval.
 - **Expiry**: after **7 days** without contact (`request_expired`). It **can't be dismissed**.
@@ -1076,6 +1086,8 @@ A request whose Android ID belongs to an **active or archived** TV.
 - The Android ID is shown only on the registration screen and in the GUI, never in the overlay that
   customers see.
 - A leaked TV intermediate can't impersonate the server (§9.1).
+- TV private keys live in the **Android Keystore** and can't be exported, so copying the app's files
+  (e.g. via adb) doesn't yield a usable key; Android app backup is disabled (§11.1).
 
 ---
 
@@ -1226,6 +1238,9 @@ certificate. Events are **notifications, not pointers to files**:
 ### 11.1 Runtime model
 - Kotlin, **Android 11+**.
 - **No device owner mode, no kiosk lock**: Home and the TV's own (OEM) settings stay reachable.
+- **Android app backup is disabled**: the app's data (certificate, display info, last known server
+  time, …) is never backed up to the cloud and restored onto another device, which would create an
+  accidental clone of a registered TV. A new or reset device always starts fresh.
 - **Foreground service**: the connection, downloads, reporting and timers run in it. "Foreground" means
   high priority, not visible: it has no screen, and Android keeps it alive while another app is on
   screen. So the TV stays **online** and keeps receiving updates while someone is in the settings.
@@ -1264,7 +1279,7 @@ Bringing a screen to the front needs "Display over other apps"; a foreground ser
 ### 11.4 Persistent state on the TV
 | Item | Set when | Cleared when |
 |---|---|---|
-| Key pair + current certificate | registration, re-key approval, renewal | wipe (§11.9) |
+| Key pair (Android Keystore, non-exportable, §9.5) + current certificate | registration, re-key approval, renewal | wipe (§11.9) |
 | Renewal in progress: new key pair, then its certificate (derived) | renewal starts | the new certificate is in use; wipe |
 | Pending registration: key pair, request, request ID, code | registration starts | successful registration |
 | **Revoked** flag | revocation detected | **only** by a successful registration |
@@ -1414,6 +1429,9 @@ The event-by-event reactions are in §10.6. In addition:
 - The app is **multilingual**: **English, Russian and Kyrgyz**.
 - All user-facing texts live in **translation files**, so more languages can be added without code
   changes.
+- (GUI) The **admin API never sends finished text**: messages (validation errors, "changed by someone
+  else", why Delete is blocked, …) are **message codes with parameters** (e.g. the names of blocking
+  TVs); the GUI renders them in the chosen language.
 - Each TV has a **language** setting, edited in the GUI (§12.6): **System default** (the default),
   English, Русский or Кыргызча. Many TV models don't offer Kyrgyz in their own settings, so this is the
   way to get Kyrgyz on them.
@@ -1786,6 +1804,7 @@ Don't propose these again without a new reason.
 | TV-side detection of franchise moves / orientation changes to drop images early | The server decides; a franchise rename would have looked like a move |
 | Ending the session when Microsoft can't be reached | Only a rejected refresh ends it; an outage would sign everyone out |
 | Daily backups | Weekly is enough; menus change rarely |
+| Rejecting APKs whose minimum Android version is above 11 | Not needed |
 | A 10-character registration code | 8 characters suffice, given physical presence and the 7-day window |
 
 ---
