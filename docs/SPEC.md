@@ -32,7 +32,7 @@
 13. Operations & maintenance
 14. Decision log: superseded and rejected alternatives
 15. Deferred to implementation
-16. Open points (not decided)
+16. Open points
 
 ---
 
@@ -97,7 +97,7 @@ one PostgreSQL instance are ample; no clustering is planned (derived).
 | **Pending request** | Registration request from a device the server doesn't know. Waits for a manager or admin to register or dismiss it. |
 | **Re-key request** | Registration request whose Android ID belongs to an active or archived TV. Approved with **Replace certificate** (§9.7). |
 | **Dismissed device** | An Android ID whose registration requests are refused until an Admin un-dismisses it. |
-| **Code** | Short code shown on the TV while it registers: a prefix of its public-key fingerprint. The GUI shows the same code, so people can match a request to a physical TV. The **cert code** identifies a TV's certificate the same way (→ O6). |
+| **Code** | Short code shown on the TV while it registers: the first **8 characters** of its public-key fingerprint in **Base32** (A–Z, 2–7, upper case), shown in two groups, e.g. `ABCD-EFGH`. The GUI shows the same code, so people can match a request to a physical TV. The **cert code** identifies a TV's certificate the same way (from the certificate's key). |
 | **Android ID** | `Settings.Secure.ANDROID_ID`. Survives app reinstalls and data clears; changes only on a factory reset; depends on the APK signing key. |
 | **Display info** | Rotation, TV name, store name, franchise name. Sent by the server; persisted on the TV. |
 | **Assignment state** | Persisted on the TV: assigned / none / slot archived. |
@@ -174,7 +174,7 @@ Android TV ── TLS :8443, tv.example.com (private CA, client certificates) �
 ### 3.6 Storage (bind mounts)
 | Host path | Contents |
 |---|---|
-| `/srv/online-menu/images` | Slot and placeholder image files; **history thumbnails** and **uploaded APKs** in their own subfolders. Covered by the same backup. |
+| `/srv/online-menu/images` | Slot and placeholder image files; **thumbnails** and **uploaded APKs** in their own subfolders. Covered by the same backup. |
 | `/srv/online-menu/pgdata` | PostgreSQL data |
 | `/srv/online-menu/secrets` | TV intermediate CA key and certificate; server TLS certificate, chain and key; the key that encrypts stored refresh tokens; the certificate journal. **Readable only by the server.** |
 
@@ -389,8 +389,8 @@ Owns its stores, its image-slots and up to two placeholder sets (landscape, port
 | outcome | open / approved / dismissed / expired / replaced (derived) |
 
 - **Kind**: a **re-key request** if its Android ID belongs to an **active or archived** TV, otherwise a
-  **pending request**. If the old record is revoked or deleted meanwhile, the request becomes a pending
-  request (→ O2 for expired records).
+  **pending request**. If the old record is revoked, deleted or expires meanwhile, the request becomes a
+  pending request.
 
 ### 5.9 Dismissed device
 Android ID (identifies the device), device model (for display), code, date, dismissed by.
@@ -486,7 +486,8 @@ See §8.3.
     `deleted` entry). History thumbnails are **not** deleted.
   - **TV (archived)** → its certificate is **revoked immediately**; the record is shown as **"revoked,
     scheduled for deletion"** and removed automatically when the latest certificate issued to it
-    expires (→ O5 for how this is logged).
+    expires. Logged as `revoked` by the Admin, noting that it was scheduled for deletion (→
+    `slot_unassigned` if it had a slot), and later `deleted` by the System user when it is removed.
   - **TV (expired)** → deleted immediately.
 - History entries of deleted entities stay, with their snapshots (§8).
 
@@ -566,7 +567,7 @@ re-check when they reconnect (§10.3).
 **Image-slot**
 | Operation | Who | Requires | History | Events to TVs |
 |---|---|---|---|---|
-| Create | M/A | active franchise; unique name; orientation; valid 1080p image | `created` (→ O4) | — |
+| Create | M/A | active franchise; unique name; orientation; valid 1080p image | `created` → `image_uploaded` (1080p, with thumbnail) | — |
 | Rename / edit description | M/A | active | `renamed` / `description_changed` | — (TVs don't show slot names) |
 | Upload a missing optional size | M/A | active; valid image | `image_uploaded` | image changed → assigned TVs |
 | Replace a size | M/A | active; valid image | `image_replaced` | image changed → assigned TVs |
@@ -584,7 +585,7 @@ re-check when they reconnect (§10.3).
 | Upload / replace / remove an optional size | M/A | `image_uploaded` / `image_replaced` / `image_removed` | same |
 | Replace 1080p | M/A | `image_replaced` | same |
 | Remove the whole set (creates an empty-set version) | M/A | `placeholder_set_removed` | same |
-| Roll back (also restores a removed set) | M/A | `image_rolled_back` | same |
+| Roll back (also restores a removed set; not offered on empty-set versions) | M/A | `image_rolled_back` | same |
 
 **TV**
 | Operation | Who | Requires | History | Events to the TV |
@@ -601,7 +602,7 @@ re-check when they reconnect (§10.3).
 | Un-archive | M/A | archived; if its store is archived, pick an active one (= move) | `unarchived` (+ move entries) | TV un-archived (+ the move's events) |
 | Replace certificate (re-key) | M/A | waiting re-key request; code checked; TV **not online**; also allowed when archived | `certificate_replaced` (old cert code → new cert code) | "approved" + certificate on the request stream; connections using the old certificate are closed |
 | Revoke | Admin | active | `revoked` → `slot_unassigned` if it had a slot | certificate revoked; connection closed |
-| Delete (archived TV) | Admin | archived | `revoked` → `slot_unassigned`; later `deleted` by System (derived, → O5) | certificate revoked; connection closed |
+| Delete (archived TV) | Admin | archived | `revoked` ("scheduled for deletion") → `slot_unassigned` if it had a slot; later `deleted` by System | certificate revoked; connection closed |
 | Delete (expired TV) | Admin | expired | `deleted` | — |
 
 **Registration requests, devices and app**
@@ -672,7 +673,8 @@ re-check when they reconnect (§10.3).
   individually.
 - A set can be **removed entirely**: the TVs of that orientation fall back to the text screen. This
   creates an **empty-set version** in the set's register. The Placeholder tab keeps showing a removed
-  set's **Versions** with **Rollback**, so the set can be restored.
+  set's **Versions** with **Rollback**, so the set can be restored. Empty-set versions themselves have
+  **no Rollback** (they stay listed as "Set removed"; **Remove set** does that).
 - Each set has its own **version register** (whole-set snapshots) with **rollback**, and the same
   fallback, rollback and remove warnings as slots.
 - Uploaded and managed by managers and admins on the franchise's **Placeholder** tab: one row of size
@@ -721,13 +723,16 @@ re-check when they reconnect (§10.3).
   TV re-renders the cached image.
 
 ### 7.6 Thumbnails
-- History entries for image changes carry a **thumbnail** of the **new** image (for `image_removed`: of
-  the removed image), about **320 px on the long side**, generated by the server from the changed size.
-  The entry records which size (→ O3 for rollbacks).
+- At upload, the server makes **one thumbnail per uploaded file** (every size of slot and placeholder
+  images), about **320 px on the long side**.
+- The same thumbnail serves as the **GUI preview** (slot list, Versions tab per size, TV serving info,
+  slot picker, image cards) and as the **history entry's** thumbnail. Full images (up to 20 MB) are
+  loaded only when a single image is opened.
+- History entries for image changes point to the thumbnail of the **new** image (for `image_removed`:
+  of the removed image). The entry records which size. For `image_rolled_back`: the **1080p** of the
+  restored version.
 - Thumbnails are stored **separately** from slot images and are **never deleted**, not even with the
   slot, so the history keeps a visual trace after the slot and its version register are gone.
-- The GUI shows thumbnails in many places: slot list preview, Versions tab (per size), TV serving info,
-  slot picker, history entries (→ O7 for where these come from).
 - Making thumbnails is the server's only image processing.
 
 ### 7.7 File lifetime
@@ -871,8 +876,12 @@ TVs authenticate with **client certificates** (mutual TLS). The server runs the 
   certificate.
 - That intermediate must be **marked as the server intermediate** (checked by role, not by a pinned
   key).
-- Validity dates are checked against the TV's **last known server time** (§9.4), never its own clock
-  (→ **O1**: this can lock TVs out).
+- Only the **expiry ("not after")** of each certificate in the chain is checked, against the TV's
+  **last known server time** (§9.4), never its own clock. **"Not before" is ignored**: the last known
+  server time lags behind real time, so a newly issued server certificate or intermediate would look
+  "not yet valid" and lock out fresh TVs and TVs that missed the switch. Authenticity comes from the
+  signature chain to the built-in root, not from the dates (the same approach as Roughtime or NTS
+  clients bootstrapping their clock).
 - Hostname verification against the built-in TV hostname (derived).
 
 ### 9.4 Server time
@@ -885,8 +894,8 @@ TVs authenticate with **client certificates** (mutual TLS). The server runs the 
   (derived: one received on its current, working connection). Until then (e.g. starting up while the
   server is unreachable) it just shows its cached content.
 - **Last known server time**: stored persistently on the TV; **only ever moves forward**. Before the
-  first contact it starts at the **APK's build date**. The TV checks the server certificate's validity
-  against it. (derived) It survives data wipes.
+  first contact it starts at the **APK's build date**. The TV checks the server chain's **expiry**
+  against it (§9.3). (derived) It survives data wipes.
 - **Public time endpoint**: no client certificate needed; not counted in the registration rate limit.
   When its main connection fails, the TV asks it for the time. If the server is reachable but the TV's
   certificate has expired by that time, the TV re-registers. (An expired certificate is rejected in the
@@ -961,8 +970,8 @@ A request whose Android ID belongs to an **active or archived** TV.
 - **Expiry**: after **7 days** without contact (`request_expired`). It **can't be dismissed**.
 - **Archived TVs**: allowed too (maintenance, not an edit; the exception to "frozen"). The TV stays
   archived.
-- **Old record gone**: if the old record is **revoked or deleted** meanwhile, the request **moves to the
-  Pending tab**; the TV's stream stays open (→ O2 for expired records).
+- **Old record gone**: if the old record is **revoked, deleted or expires** meanwhile, the request
+  **moves to the Pending tab**; the TV's stream stays open and the code stays the same.
 
 ### 9.8 Dismissal
 - Managers and admins can **dismiss** (= reject) a **pending** request. Logged as `dismissed`.
@@ -1112,6 +1121,14 @@ certificate. Events are **notifications, not pointers to files**:
   placeholder.
 - The TV writes every download to a **temporary file** and swaps it in only when complete: a broken
   download never replaces a working menu. Failed downloads are retried with the usual backoff.
+- **While a replacement is on its way** (new version, another slot, changed placeholder), the TV **keeps
+  showing the current image** until the replacement is complete. It drops an image at once only when
+  keeping it would be wrong:
+  1. nothing will replace it (slot unassigned, placeholder set removed);
+  2. the TV moved to another franchise (the image belongs to another brand);
+  3. the TV's orientation changed (the image would be shown sideways).
+
+  Archived TV / archived slot: the menu image is deleted at once, as before (§10.6).
 - **APK**: §11.12.
 
 ### 10.5 Reconnect and jitter
@@ -1126,12 +1143,12 @@ certificate. Events are **notifications, not pointers to files**:
 | Event / re-check result | TV reaction |
 |---|---|
 | image changed | after 0–60 s, download the new version; swap it in when complete |
-| assignment changed → new slot | download the new slot's image (→ O9 for what is shown meanwhile) |
+| assignment changed → new slot | download the new slot's image; keep showing the current image until the new one is complete |
 | assignment changed → none | assignment state "none"; show the placeholder with "No menu assigned"; (derived) drop the cached menu image |
 | display info changed | store the new display info; re-render (rotation within an orientation: re-render the cached image, no download) |
 | slot archived | assignment state "slot archived"; delete the cached menu image (keep the placeholder); show the placeholder with "Menu archived" |
 | slot un-archived | assignment state back to "assigned"; re-download the slot's image and show it |
-| placeholder changed | drop the cached placeholder and fetch the new one, after 0–60 s (→ O9) |
+| placeholder changed | after 0–60 s, fetch the new placeholder; keep showing the cached one until the new one is complete. Drop it at once only if the answer is "none" (set removed), the TV moved to another franchise, or its orientation changed (derived: the TV sees the last two from its display info) |
 | TV archived | set the persistent "archived" flag; delete the cached menu image (keep the placeholder); show the placeholder with "Display inactive" |
 | TV un-archived | clear the flag; resume normal behaviour (re-check, download the menu) |
 | certificate revoked (event or "revoked" answer) | stop; don't reconnect; wipe all data except the revoked flag; show the Register button (§11.9) |
@@ -1248,7 +1265,7 @@ if there is no placeholder, the **full-screen text fallback**.
 | Menu | The menu image, full-screen |
 | Placeholder | The placeholder image, plus the **diagnostic overlay** in the **bottom-right corner**: small text on a contrasting background so it stands out, with franchise, store, TV name and status text |
 | Text fallback | Full-screen text: franchise, store, TV name and status text |
-| Update available | A small note in a corner (→ O10) |
+| Update available | A small note in the **bottom-left corner**, in the overlay's style (small text, contrasting background), e.g. "Update available: press OK to install" |
 
 - **No Android ID** in the overlay or the text fallback: those are visible to every customer. The
   Android ID is shown only on the registration screen (and on the GUI's TV detail page).
@@ -1402,7 +1419,9 @@ The event-by-event reactions are in §10.6. In addition:
 - **Needs attention** list (offline TVs are **not** included; they have their own card and list):
   - **active** TVs with no slot, or with an archived slot;
   - slots whose TVs get a fallback size (§7.3);
-  - franchises missing a placeholder orientation their TVs need (→ O8);
+  - franchises with an **active** TV that is **showing the text fallback** (no slot, slot archived, or
+    menu not downloaded yet) because there is no placeholder set for its orientation. Placeholders are
+    optional: a franchise whose TVs all show their menus isn't flagged;
   - active stores, slots or TVs under an **archived franchise**;
   - **archived TVs still connecting** (online now, or seen within the last 7 days): the only entry about
     non-active TVs;
@@ -1509,7 +1528,8 @@ Used in the Register dialog and in TV edit.
 - **One row of size cards per orientation** (landscape, portrait), each like a slot's Images tab:
   Upload / Replace / Remove; Remove for 768p / 720p individually, and **Remove set** for the whole
   orientation.
-- **Versions** per set with **Rollback**, also for a removed set, so it can be restored.
+- **Versions** per set with **Rollback**, also for a removed set, so it can be restored. Empty-set
+  versions are listed as "Set removed" without Rollback.
 - The same fallback, rollback and remove warnings as slots.
 - Read-only while the franchise is archived.
 
@@ -1606,6 +1626,10 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | Return to the menu | After N minutes without remote input | 15-minute timer from when the menu left the screen (background apps can't see remote input) |
 | Re-key refresh | Device model and Android version | Device model and resolution |
 | Registration code | Prefix of the certificate fingerprint | Prefix of the public-key fingerprint (no certificate exists yet) |
+| TV's check of the server certificate | Validity dates ("not before" and "not after") against the last known server time | Only "not after"; "not before" ignored, since the lagging time would lock TVs out after a server certificate renewal |
+| "Placeholder changed" on the TV | Drop the cached placeholder, then fetch the new one | Keep showing it until the replacement is complete; drop it at once only if the set was removed, the TV moved to another franchise, or its orientation changed |
+| Dashboard: missing placeholder | Franchise has TVs of an orientation without a set | Only while an active TV actually shows the text fallback for lack of a set |
+| Thumbnails | History thumbnails only | One per uploaded file, made at upload; used for history entries and as GUI previews |
 
 ### 14.2 Rejected alternatives
 Don't propose these again without a new reason.
@@ -1634,6 +1658,10 @@ Don't propose these again without a new reason.
 | Safety-net polling | SSE plus the re-check on every connect cover it |
 | Scheduled menus | One fixed set per slot, changed by hand |
 | Server-side rotation or resizing for TVs | The TV rotates and scales; the server serves files as uploaded |
+| A separate time endpoint with a Let's Encrypt certificate | Doesn't fix the clock problem (its dates would be checked against the TV's clock or the lagging time); Let's Encrypt validation needs port 443; old TVs' root stores drift. Ignoring "not before" fixes it instead |
+| Backdating "not before" on server certificates and intermediates | Fragile, easy to forget |
+| One rollback history entry per changed size | Clutters the log; one entry with the restored 1080p thumbnail |
+| A 10-character registration code | 8 characters suffice, given physical presence and the 7-day window |
 
 ---
 
@@ -1655,76 +1683,15 @@ Don't propose these again without a new reason.
 
 ---
 
-## 16. Open points (not decided)
-Found while compiling this specification. Each has a recommendation. **None of them is applied** above:
-where a section depends on one, it says "→ O*n*".
+## 16. Open points
+None at the moment. New ones are listed here with a recommendation and referenced from the sections
+that depend on them as "→ O*n*".
 
-**O1 — Server certificate validity vs. last known server time (important).**
-- The TV checks the server certificate's validity dates against its last known server time (§9.3,
-  §9.4). That time lags behind real time: it starts at the APK's build date and only advances on
-  contact.
-- A server certificate issued later than that time (every 2-year renewal; also a replaced server
-  intermediate) has a "not before" date in the TV's future, so:
-  - a fresh TV installed from an APK built before the current server certificate can never connect
-    (the time endpoint uses the same TLS check);
-  - a TV that was offline, or simply between two heartbeats, when the new certificate was loaded can't
-    reconnect.
-- **Recommendation**: the TV checks only the **expiry** ("not after") of the server chain against its
-  last known server time and ignores "not before". (Alternative: backdate "not before" on every server
-  certificate and intermediate to before the oldest APK build in use. That is fragile and easy to
-  forget.)
-
-**O2 — Re-key request whose old record expires.**
-- §9.7 moves a re-key request to Pending when the old record is revoked or deleted; expiry isn't
-  mentioned. By the Android ID rules (§9.6), an expired record no longer makes it a re-key request.
-- **Recommendation**: also move it to Pending when the old record expires.
-
-**O3 — Thumbnail for `image_rolled_back`.**
-- A rollback can change several sizes at once, but an entry has one thumbnail and one `image_size`.
-- **Recommendation**: the 1080p image of the restored version.
-
-**O4 — Initial image at slot creation.**
-- Logging only `created` leaves the first version without a thumbnail in the history.
-- **Recommendation**: also log `image_uploaded` (1080p, with thumbnail), caused by `created`.
-
-**O5 — Log entries for deleting an archived TV.**
-- The record isn't deleted at once: it is revoked and "scheduled for deletion".
-- **Recommendation**: `revoked` by the Admin, noting that it was scheduled for deletion
-  (→ `slot_unassigned`), then `deleted` by the System when the latest certificate expires.
-
-**O6 — Code format.**
-- The length and alphabet of the registration code and the cert code aren't decided.
-- **Recommendation**: 8 characters of the public-key fingerprint in Base32 (A–Z, 2–7), shown in two
-  groups (e.g. `ABCD-EFGH`); the cert code is formed the same way from the certificate's key.
-
-**O7 — GUI preview thumbnails.**
-- The server's only image processing is "generating history thumbnails", but the GUI also needs
-  previews (slot list, Versions tab per size, TV serving info, slot picker), and full images (up to
-  20 MB) are too heavy for lists.
-- **Recommendation**: make one ~320 px thumbnail per uploaded file at upload time, keep it forever, and
-  use it both for history entries and as the GUI preview.
-
-**O8 — "Franchises missing a placeholder orientation their TVs need".**
-- Placeholders are optional. If this means "the franchise has active TVs of that orientation", a
-  franchise that deliberately has no placeholder is flagged forever.
-- **Recommendation**: flag a franchise only while one of its TVs actually shows the text fallback
-  (no slot, slot archived, TV archived, or menu not downloaded yet) because there is no set for its
-  orientation.
-
-**O9 — What the screen shows while a replacement image is on its way.**
-- Reassignment to another slot: keep showing the old slot's image until the new one is downloaded, or
-  switch to "Loading menu…" at once?
-- "Placeholder changed": the TV "drops its cached placeholder and fetches the new one"; with up to
-  60 s of download jitter that can mean a minute of text fallback.
-- **Recommendation**: keep showing the current image until its replacement is complete (as with a new
-  version of the same slot). Drop it at once only when nothing will replace it (slot unassigned, set
-  removed) or when the TV moved to another franchise.
-
-**O10 — Position of the "Update available" note.**
-- The diagnostic overlay is in the bottom-right corner; the note's corner isn't decided.
-- **Recommendation**: bottom-left, in the same small, contrasting style.
-
-**O11 — Rolling a placeholder set back to an empty-set version.**
-- Rolling back to an empty-set version would just remove the set.
-- **Recommendation**: don't offer Rollback on empty-set versions; Remove set does that.
-
+O1–O11, found while compiling this specification, were all resolved on 2026-12-04 as recommended:
+O1 server chain checked by expiry only (§9.3, §9.4) · O2 re-key request moves to Pending when the old
+record expires (§5.8, §9.7) · O3 rollback entry shows the restored 1080p (§7.6) · O4 slot creation also
+logs `image_uploaded` (§6.7) · O5 deleting an archived TV logs `revoked`, later `deleted` by System
+(§6.4, §6.7) · O6 code = 8 Base32 characters, `ABCD-EFGH` (§2) · O7 one thumbnail per upload, also the
+GUI preview (§7.6) · O8 narrowed placeholder entry in Needs attention (§12.3) · O9 keep the current
+image until its replacement is complete (§10.4, §10.6) · O10 "Update available" bottom-left (§11) ·
+O11 no Rollback on empty-set versions (§7.4, §6.7, §12).
