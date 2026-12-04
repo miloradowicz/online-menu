@@ -372,7 +372,7 @@ Owns its stores, its image-slots and up to two placeholder sets (landscape, port
 | language | System default \| English \| Русский \| Кыргызча; default "System default"; set by a manager or admin (§11.13) |
 | slot | optional; when it can be set and when it is cleared: §6.6 |
 | status | active \| archived \| revoked \| expired |
-| resolution | panel resolution reported by the TV at registration; refreshed on re-key; read-only |
+| resolution | the resolution the app can draw at, reported by the TV at registration and with every re-check; read-only |
 | Android ID | from the registration request |
 | device model | from the registration request; refreshed on re-key |
 | app version | reported by the TV with every request |
@@ -707,8 +707,8 @@ re-check when they reconnect (§10.3).
   (§11.7).
 
 ### 7.5 Size class and serving
-- The TV reports its **panel resolution at registration** (refreshed by a re-key, not by renewals); the
-  server stores it on the TV record.
+- The TV reports its **resolution** (the one the app can draw at) at registration and with **every
+  re-check** (§10.7); the server stores it on the TV record and updates it when it differs.
 - **Size class**, by the panel's **shorter side**, regardless of orientation:
   - ≤ 720 → **720p**;
   - ≤ 768 → **768p**;
@@ -1201,9 +1201,15 @@ certificate. Events are **notifications, not pointers to files**:
 ### 10.7 Reports from the TV
 - **Menu visible / hidden**: whenever it changes.
 - **App version**: with every request.
-- **Permissions** ("Display over other apps", "Install unknown apps"): (derived) with the re-check and
-  whenever they change.
-- **Panel resolution**: only at registration (and in a re-key request), **not** at renewal.
+- **Permissions** ("Display over other apps", "Install unknown apps"): with **every re-check**.
+- **Resolution**: in the registration (and re-key) request, and with **every re-check**. It is the
+  resolution **the app can actually draw at** (many TVs draw apps below the panel's physical
+  resolution, e.g. 1080p on a 4K panel), not the physical panel.
+- The TV **stores and compares nothing** for these reports: it always sends its current values, and the
+  **server compares** them with its record and updates it (resolution → serving info and size class of
+  the next download).
+- (optional) Android's display-change notification may trigger an extra re-check, so a resolution
+  change shows up at once rather than at the next reconnect.
 - The server derives **online / offline** and **last seen** from the SSE connection: a TV counts as
   offline after **5 minutes** without one.
 
@@ -1235,7 +1241,7 @@ certificate. Events are **notifications, not pointers to files**:
 ### 11.2 Permissions (granted once per TV, in the settings or via adb)
 | Permission | Needed for | Without it |
 |---|---|---|
-| **Display over other apps** | Android blocks background apps from bringing a screen to the front; this permission allows it, for **start on boot**, **restart after a crash**, and **returning to the menu 15 minutes** after it left the screen | Everything else works, but someone must start or reopen the app by hand |
+| **Display over other apps** | Android blocks background apps from bringing a screen to the front; this permission allows it, for **start on boot**, **screen on (wake from standby)**, **restart after a crash**, and **returning to the menu 15 minutes** after it left the screen | Everything else works, but someone must start or reopen the app by hand |
 | **Install unknown apps** | Installing app updates (§11.12) | Updates can't be installed (derived) |
 
 The TV reports both to the server; the GUI shows them ("auto-start: yes / no", "install updates").
@@ -1249,6 +1255,7 @@ All of this lives in the foreground service:
 | It comes back earlier | The service cancels the timer and reports "visible" |
 | The timer expires | The service brings the app's screen to the front |
 | Boot | The boot-completed broadcast starts the service, which brings the screen up |
+| Screen turns on (wake from standby) | Many TVs only go to standby when turned off, and wake to their home screen or last input. The service hears Android's "screen on" notification and brings the menu up at once (someone who wants another app switches to it; the 15-minute timer then applies) |
 | Crash | The app's scheduled restart starts the service, which brings the screen up |
 
 Bringing a screen to the front needs "Display over other apps"; a foreground service alone can't do it.
@@ -1538,7 +1545,8 @@ The event-by-event reactions are in §10.6. In addition:
   - **Re-key request box** when one is waiting: code, first seen, and **Replace certificate**, disabled
     while the TV is online.
   - Description.
-- **Resolution** is reported by the TV; it is read-only in the GUI and never set by users.
+- **Resolution** is reported by the TV (with every re-check); it is read-only in the GUI and never set
+  by users.
 - **Edit** (managers and admins): name, description, store, rotation, **language**, slot.
   - **Changing the store unassigns the slot** by default (the TV shows "No menu assigned"); the dialog
     may offer picking a new slot right away.
@@ -1723,6 +1731,8 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | TV app language | Follows the TV's system language only | Per-TV language setting in the GUI ("System default" keeps the old behaviour), sent with the display info |
 | TV image identity in the protocol | Version numbers | SHA-256 hash of the exact file, checked by conditional download (TV sends its hash; "not modified" or the new file) — versions are per slot and can coincide |
 | Created / updated | Fields on slots only | "Created" and "Last changed" on all detail pages, read from the history log |
+| TV resolution reporting | Physical panel resolution, reported at registration (and re-key) only | The resolution the app can draw at, sent with every re-check; the server compares |
+| Permissions reporting | With the re-check and whenever they change | With every re-check; the TV stores and compares nothing |
 | Thumbnails | History thumbnails only | One per uploaded file, made at upload; used for history entries and as GUI previews |
 
 ### 14.2 Rejected alternatives

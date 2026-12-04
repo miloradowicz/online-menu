@@ -95,7 +95,8 @@ its franchise is derived from the store). Image-slots and placeholder sets belon
 - **Menu visible / hidden**: the TV reports whether the menu is on screen; shown with the connection,
   e.g. "Online · menu hidden (another app open)".
 - **App version**, and whether the **"Display over other apps"** (auto-start: yes / no) and
-  **"Install unknown apps"** permissions are granted.
+  **"Install unknown apps"** permissions are granted — reported with **every re-check** (the TV stores
+  and compares nothing; the server compares and updates its record).
 
 ## Image-slots (AGREED)
 
@@ -134,7 +135,10 @@ No TV exceeds 1080p.
   its rotation): 0° / 180° → landscape, 90° / 270° → portrait.
 
 ### Serving
-- The TV reports its panel resolution **at registration**; the server stores it on the TV record.
+- The TV reports its **resolution** — the one **the app can actually draw at** (many TVs draw apps below
+  the physical panel, e.g. 1080p on a 4K panel) — at registration and with **every re-check**; the
+  server stores it on the TV record and updates it when it differs (optionally, Android's
+  display-change notification triggers an extra re-check).
 - The server picks the image by **size class**: the TV's panel resolution maps to a class by its
   **shorter side** (≤ 720 → 720p, ≤ 768 → 768p, anything larger → **1080p**, regardless of
   orientation), and the server serves the **smallest available class ≥ the TV's class** from the TV's
@@ -481,6 +485,8 @@ Certificate-based (mutual TLS, server-side CA).
 - One-time permission per TV: **"Display over other apps"** (settings or adb). Android blocks
   background apps from bringing a screen to the front; this permission allows it, for:
   - **start on boot**,
+  - **screen on** (wake from standby: many TVs wake to their home screen or last input; the service
+    hears "screen on" and brings the menu up at once),
   - **restart after a crash**,
   - **returning to the menu 15 minutes** after it left the screen (timer in the service, cancelled if
     the menu comes back earlier).
@@ -757,7 +763,8 @@ Image-slots, History, App updates (Admin only).
   - **Re-key request** box when one is waiting (code, first seen; **Replace certificate**, disabled
     while the TV is online).
   - Description.
-- **Resolution is reported by the TV at registration** — read-only in the GUI, never set by users.
+- **Resolution is reported by the TV** (at registration and with every re-check) — read-only in the
+  GUI, never set by users.
 - **Edit** (managers and admins): name, description, store, rotation, language, slot.
   - **Changing the store unassigns the slot** by default (TV shows "no slot assigned"); the dialog may
     optionally offer picking a new slot right away.
