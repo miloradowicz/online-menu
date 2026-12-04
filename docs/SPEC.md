@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | Design complete. Implementation not started: **no code until the user explicitly says so.** |
+| **Status** | Design complete. Implementation planned in `IMPLEMENTATION_PLAN.md`; code only for tasks the user has approved. |
 | **Date** | 2026-12-04 |
-| **Condensed version** | `CLAUDE.md` (auto-loaded project context; first committed in `7f0f4d5`) |
+| **Working guide** | `CLAUDE.md` (auto-loaded): rules, layout and a map of this file. Until 2026-12-04 it was a condensed copy of this spec; this file is now the **only full record**. |
 | **This file** | The complete specification for the implementation stage. It stands in for the design discussion itself, which is no longer available. |
 
 **Reading conventions**
@@ -12,7 +12,7 @@
   - **(derived)**: not discussed explicitly, but follows from the agreed rules. Implement it as written unless the user decides otherwise.
   - **(impl.)**: deliberately left to the implementation stage (§16).
   - **→ O*n***: an open point with a recommendation (§17). Not decided.
-- **Change rule:** a later decision overrides an earlier one, but every conflict is pointed out to the user before it is recorded. Update this file and `CLAUDE.md` together.
+- **Change rule:** a later decision overrides an earlier one, but every conflict is pointed out to the user before it is recorded. Decisions are recorded here; `CLAUDE.md` changes only when its rules, layout or section map change.
 - "Manager" means the **Menu manager** role. **M/A** in tables means "managers and admins".
 - Names in examples (`tv.example.com`, "Burgers board", "Downtown #12", code `ABCD-EFGH`) are illustrations only.
 
@@ -55,6 +55,11 @@ fixed set of images until someone changes it by hand.
 ### 1.3 Expected scale
 Under two dozen stores with about a dozen TVs each (≈ 300 TVs) for the next 5 years. One Go server and
 one PostgreSQL instance are ample; no clustering is planned (derived).
+
+**TV hardware**: Chinese off-brand Android TVs; a sample is available for testing (2026-12-04).
+
+**Starting point** (agreed 2026-12-04): the system starts empty; there is no data to import. The product
+name is **"Online Menu"** (GUI app name and the TV app's label); the TV app gets a simple placeholder icon.
 
 ### 1.4 Principles
 - **The server is the source of truth.** The TV caches what it needs to keep working offline and
@@ -202,7 +207,7 @@ The server needs at least:
 - the trusted TV intermediate(s): two during a replacement (§9.1);
 - the paths of the images and secrets folders;
 - the registration limits per network address: requests per minute and open pending streams (default
-  20 each, §9.2).
+  20 each, §9.2), and the time endpoint's limit (default 60 per minute).
 
 ### 3.8 Backups and retention
 - **Backup** = `pg_dump` + copies of the images and secrets folders, **weekly**, automated (§13.2). Backup tool and destination → O12.
@@ -235,6 +240,7 @@ The server needs at least:
 - The two groups are mapped to Entra **app roles** `MenuManager` and `Admin`. The server reads the
   token's `roles` claim.
 - A user in both groups gets Admin rights. A user in neither group sees the **Not authorized** page.
+- The tenant has **Entra ID P1**, which group assignment to app roles requires (confirmed 2026-12-04).
 - Both roles see **all franchises**, including archived entities.
 - The user recorded in history entries (and so in "Created / Last changed") is the **Entra identity**: object
   ID plus display name at the time.
@@ -299,6 +305,8 @@ The logical model. The physical schema is an implementation decision (§16).
 - **All entity IDs are UUIDs**, never reused. History snapshot references depend on this.
 - Franchise, store, image-slot and TV each have a **`name`** (required) and an optional
   **`description`**.
+- **Lengths**: names 1–100 characters, trimmed, no control characters; descriptions up to 2,000
+  characters (agreed 2026-12-04).
 - **Names are unique**, compared case-insensitively with **full Unicode case folding** (Cyrillic
   included, e.g. Ң/ң, Ө/ө, Ү/ү; the same for name search), within their scope:
 
@@ -892,7 +900,8 @@ TVs authenticate with **client certificates** (mutual TLS). The server runs the 
 - The server **closes open connections** whose certificate has **expired**, been **revoked**, or been
   **replaced** by a re-key; an open TLS session would otherwise outlive these events.
 - **Limits per network address**: the registration endpoint accepts **20 requests per minute**; at most
-  **20 open pending streams**. The time endpoint is not counted.
+  **20 open pending streams**. The time endpoint is not counted in these; it has its own limit of
+  **60 requests per minute** per address (configurable, agreed 2026-12-04).
   - Both limits are **settings in the server configuration** (default 20). Raise them when stores reach
     the internet through **one shared address** (central firewall, VPN): then all TVs count as one
     address, e.g. at the first rollout or when TVs re-register after a database restore.
@@ -1445,6 +1454,8 @@ The event-by-event reactions are in §10.6. In addition:
   a change shows at once and survives reboots. Before registration (registration screens) the TV uses
   its system language.
 - There is no language selector in the TV app itself.
+- **Translations** (GUI and TV app): Russian and Kyrgyz texts are drafted by Claude and reviewed by a
+  native speaker (agreed 2026-12-04).
 
 ### 11.14 First-time TV setup (checklist)
 1. Sideload the APK once (USB or adb).
@@ -1499,6 +1510,10 @@ The event-by-event reactions are in §10.6. In addition:
   - image rollback / remove warnings (§7.3);
   - deleting an archived TV, store or franchise: archived TVs get their certificates revoked (derived).
 - **Language**: **English, Russian and Kyrgyz**; all texts in translation files. See §12.14.
+- **Long lists and the history** are paged on the server, 50 entries per page; history newest first.
+- **Browsers**: current Chrome, Edge, Firefox and Safari.
+- **Look**: Mantine's default theme; no mock-ups. **Accessibility**: usable by keyboard, labelled
+  controls (Mantine's defaults); no formal standard. (All agreed 2026-12-04.)
 
 ### 12.2 Login and session screens
 - **Login page**: a single **"Sign in with Microsoft"** button (Entra, own tenant); no local passwords.

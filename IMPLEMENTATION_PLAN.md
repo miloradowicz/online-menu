@@ -1,0 +1,446 @@
+# Online Menu — Implementation Plan
+
+| | |
+|---|---|
+| **Status** | Draft for review (2026-12-04), updated with the answers to Q1–Q7 (§6). Nothing here is implemented yet. |
+| **Behaviour** | `docs/SPEC.md` is the only full record; `CLAUDE.md` is the working guide. This plan changes no decision in them. Where it needs one, it asks (§6). |
+| **Technology** | As agreed in SPEC §14. |
+
+Rules for the plan:
+- **Proofs of concept first** (§3): the assumptions that could force a redesign are tested before the
+  main application is built on them.
+- **Small increments**: every task ends with something that can be tested on its own, usually by an
+  automated test, sometimes by a manual check named in the task.
+- **The spec's tables are the tests**: the operation reference (SPEC §6.7), the TV reactions (§10.6) and
+  the start-up table (§11.5) become table-driven tests in the milestone that implements them.
+- **No speculative structure**: a folder, package or abstraction is created when the first task needs it.
+
+---
+
+## 1. Assessment
+
+### 1.1 Repository today
+- Two files: `CLAUDE.md` (~70 KB) and `docs/SPEC.md` (~2,000 lines); 12 commits on `main`.
+- No GitHub remote yet, no `.gitignore`, no `.gitattributes` (Git warns that line endings will change to
+  CRLF on this Windows machine), no README, no code.
+
+### 1.2 Is the documentation sufficient?
+- **Behaviour: yes.** Every operation has its permissions, preconditions, history entries and SSE events
+  (§6.7); the TV's reactions (§10.6), start-up states (§11.5), screens and texts (§11.6–11.7) and GUI
+  pages (§12) are specified. That is enough to write tests before code.
+- **Contracts: not yet, by design** (§16): API paths and payloads, SSE event names, error codes, the
+  database schema. They are produced inside the milestones. The OpenAPI file of each part is written
+  and reviewed **before** its handlers.
+- **`CLAUDE.md` was large for an auto-loaded file** (~70 KB, every session, double edits). Done (Q5): it
+  is now a short working guide, and SPEC is the only full record.
+
+### 1.3 Requirements the spec didn't state (agreed defaults)
+Details code needs. Agreed (Q7) and recorded in SPEC §1.3, §5.1, §9.2 and §12.1.
+
+| Item | Proposed default |
+|---|---|
+| Name and description length | Names 1–100 characters, trimmed, no control characters; descriptions up to 2,000 characters |
+| Long lists and history | Paged on the server, 50 per page; history newest first |
+| Browsers | Current Chrome, Edge, Firefox and Safari |
+| Product name | "Online Menu" in the GUI and as the TV app's label; a simple placeholder icon |
+| Visual design | Mantine's default theme; no mock-ups |
+| Accessibility | Usable by keyboard, labelled controls (Mantine's defaults); no formal standard |
+| Time endpoint | Rate-limited per network address (default 60 per minute, in the server config like the other limits) |
+| Existing data | None to import; the system starts empty |
+
+### 1.4 Implementation decisions this plan makes (within the spec)
+- **One server instance.** The SSE hub, rate limits, online state and timers live in memory, in one
+  process. This matches SPEC §1.3; a second instance would need a redesign.
+- **Background jobs**: one in-process scheduler, running every minute: certificate expiry, deletion of
+  revoked records, request expiry (7 days), offline marking (5 minutes).
+- **Start-up order**: migrations → certificate-journal replay → listeners open.
+- **Events**: each operation returns the SSE events it causes; they are published after its transaction
+  commits. No event-bus abstraction.
+- **Errors**: every API error is `{code, params}`, rendered by the GUI (SPEC §11.13).
+- **Files**: deleted after the database commit. A crash in between leaves an orphan file, which is
+  harmless; no sweeper is built unless one becomes necessary.
+
+### 1.5 Technical risks
+| # | Risk | Impact if wrong | Handled by |
+|---|---|---|---|
+| R1 | Android Keystore EC keys can't be used for client TLS through OkHttp on our TV models. **More likely on off-brand TVs** (Q2): Keystore implementations vary, often software-only | The whole TV authentication design | P0, PoC P1 |
+| R2 | The custom trust manager (expiry only, exactly three certificates, role check) misbehaves under Android's TLS stack | TVs can't connect, or check too little | PoC P1 |
+| R3 | **Android 15 may require a visible overlay window** before an app with "Display over other apps" may bring an activity to the front (I believe this exemption was tightened; to verify) | Wake-to-menu, return after 15 minutes and restart after a crash on Android 15 TVs | PoC P2 |
+| R4 | TV firmware stops the foreground service, blocks start on boot, or sends no screen-off signal. **More likely on off-brand firmware** (Q2) | TVs go offline or stay hidden | P0, PoC P2 |
+| R11 | The off-brand sample runs an Android older than 11 (spec minimum), plain Android instead of Android TV, or hides the "Display over other apps" / "Install unknown apps" settings | Spec §11.1 / §11.2 assumptions | P0 |
+| R5 | Store networks block port 8443, **inspect TLS** (breaks client certificates), or cut idle connections | TVs can't connect, or reconnect constantly | PoC P4, **deferred**: no public host or store available now (Q3). Until then, ask the stores' network contacts about port 8443 and TLS inspection |
+| R6 | Assigning Entra groups to app roles needs Entra ID P1 or P2 | — | **Resolved**: the tenant has P1 (Q1). P3 still checks the flow |
+| R7 | The Avast APK libraries are unmaintained (SPEC §14.2, "to verify") | Fall back to `apksigner` with Java in the image | Start of M10 |
+| R8 | "Special use" foreground services can't start from boot on Android 15 (SPEC §14.5, "to verify") | No start on boot | PoC P2 |
+| R9 | Let's Encrypt via TLS-ALPN needs port 443 reachable from the internet; an on-premise host behind NAT needs forwarding. No host exists yet (Q3) | No GUI certificate | M12 |
+| R10 | Release APKs are signed by hand: a missed step or a wrong key | TVs can't update; a key change is unrecoverable | Release checklist in M10 |
+
+---
+
+## 2. Overview
+
+```
+M0 Repository ─► P0 inspect the TV sample ─► P1 mTLS PoC ─► P2 TV runtime PoC
+                 P3 Entra PoC (local)       (before the milestones that rely on them)
+                 P4 store field test: deferred until a public host and a store are available
+M1 Server foundation ─► M2 Sign-in ─► M3 Franchises & stores ─► M4 GUI foundation
+   ─► M5 Image-slots & placeholders ─► M6 PKI & registration ─► M7 TV operations & protocol
+   ─► M8 TV pages ─► M10 App updates ─► M11 Dashboard ─► M12 Production deployment ─► M13 Pilot
+M9 TV app: starts once M7's TV API is written down; runs alongside M7–M8
+```
+
+---
+
+## 3. Proofs of concept
+
+PoC code lives in `poc/`, is not production code and has no tests beyond what proves the point. Each
+PoC answers one question. Its result (pass, or what failed) is written into the spec as a finding. A
+failure goes back to you for a decision before any milestone that relies on it. Code that turns out
+well (the CA tool, the trust manager) is rewritten properly, with tests, in its milestone.
+
+### P0 — Inspect the TV sample (R1, R4, R11)
+**Question**: is the off-brand sample what the spec assumes?
+
+Record, with adb and the settings:
+- Android version and API level (spec minimum: Android 11, API 30);
+- Android TV / Google TV or plain Android; Google services present or not;
+- whether the "Display over other apps" and "Install unknown apps" settings are reachable, or only
+  through adb;
+- Keystore: EC P-256 key generation works; security level (software, TEE, StrongBox);
+- the resolution apps can draw at, and the panel resolution;
+- whether adb over the network or USB is available (needed to sideload).
+
+**Pass criteria**: Android 11 or later and a working Keystore EC key. Anything else found goes into P2's
+matrix. Below Android 11, the spec's minimum conflicts with the hardware: that comes back to you.
+
+### P1 — Mutual TLS between the Go server and an Android TV (R1, R2)
+**Question**: can the TV app authenticate with a non-exportable Keystore key, check the server by our
+own rules, and keep an SSE stream open?
+
+- **P1.1 Go side** (no hardware needed): a mini CA (root; server intermediate, server-auth only,
+  pathLen=0; TV intermediate, client-auth only, pathLen=0; server certificate). A TLS listener that
+  accepts an optional client certificate and trusts two TV intermediates. A record check by
+  fingerprint that answers "unknown" or "revoked". Certificate-request signing, a time endpoint, and
+  an SSE endpoint with 30 s heartbeats. Exercised by Go test clients.
+- **P1.2 Android side**: a Keystore EC P-256 key without validity dates; a certificate request through
+  Bouncy Castle; the key manager; the custom trust manager; an OkHttp SSE client with heartbeat
+  timeout and reconnect.
+- **P1.3 Run** on the sample TV (and later every other model), and on an Android 11 emulator. The server
+  runs on the development machine in the same network as the TV.
+
+**Pass criteria**
+- Request, signing and connection work on every TV model. Whether the key is in secure hardware is
+  recorded, not required.
+- With the TV's clock set to 2020 and to 2035, the app still connects: the TV's clock is never used.
+- A server certificate whose "not before" lies after the last known server time is **accepted**. An
+  expired server certificate, a chain of four certificates, and a chain through the TV intermediate
+  are **rejected**.
+- An expired client certificate fails in the handshake. "Unknown" and "revoked" reach the app as
+  answers it can tell apart from a network error.
+- The SSE stream stays up for 24 h on a home network with heartbeats every 30 s, and reconnects after a
+  server restart.
+- Clearing the app's data removes the key, confirming the re-key assumption (SPEC §9.7).
+
+### P2 — TV runtime on real hardware (R3, R4, R8)
+**Question**: does the app's runtime model (SPEC §11.1–11.3, §11.11–11.12) hold on our TV models?
+
+Checked on each model, recorded as a matrix:
+- The "special use" foreground service starts on boot, on Android 11 and on Android 14 or 15 if
+  available.
+- The service stays connected for 8 h while another app (e.g. YouTube) is in front.
+- Screen-off and screen-on signals arrive in standby. Whether the network stays up in standby is
+  recorded.
+- With "Display over other apps", the menu comes to the front on boot, on screen-on and after the
+  15-minute timer. On Android 15 this checks R3. If it fails, try the known workaround (briefly showing
+  an overlay window) and bring the result to you.
+- The resolution the app can draw at, compared with the physical panel (e.g. on a 4K TV).
+- A newer APK installs through PackageInstaller after OK on the remote, and the app restarts.
+- The "Install unknown apps" grant flow works.
+- The Android ID survives a reinstall signed with the same key.
+- The screen stays on (no screensaver) while the menu is shown.
+
+**Pass criteria**: every cell of the matrix passes, or has an agreed workaround or an agreed
+limitation, e.g. "model X goes offline in standby".
+
+### P3 — Entra sign-in with app roles (R6)
+**Question**: does the specified role model (two groups → app roles → `roles` claim) work in your
+tenant? Runs locally: Entra accepts `http://localhost` redirect addresses, so no public host is needed.
+
+**Pass criteria**
+- go-oidc with PKCE signs in against a single-tenant app registration.
+- The ID token carries `roles` for users in the groups.
+- After a group change, the next refresh returns the new roles.
+- Disabling the user makes the refresh fail with an error that is clearly a **rejection**, distinct
+  from a network failure.
+
+### P4 — Store-network field test (R5) — deferred (no host or store available yet)
+**Question**: do real store networks let the TVs' traffic through unchanged?
+
+The P1 app runs on one TV in one real store for 72 h against a server on a public host (VPS or
+staging).
+
+**Pass criteria**
+- Port 8443 is reachable and nothing intercepts TLS.
+- Connected at least 99 % of the time.
+- Reconnects are counted and explained.
+
+---
+
+## 4. Milestones
+
+Each milestone lists its tasks (each separately testable) and its acceptance criteria. "Op-reference
+tests" are the table-driven tests built from SPEC §6.7.
+
+### M0 — Repository setup
+- **T0.1** `.gitattributes`: LF line endings, binary for images, APKs and keystores. `.gitignore`: Go,
+  Node, Gradle, local deployment files, secrets. A README with the folder layout and a pointer to the
+  spec.
+- **T0.2** A private GitHub repository; push `main`. Owner and branch protection per Q6 (open).
+- **T0.3** A GitHub Actions workflow skeleton; each part adds its job when it appears.
+- **T0.4** `poc/README.md` with the PoC rules (§3).
+
+**Acceptance**
+- The repository is on GitHub and CI passes.
+- `git ls-files --eol` shows LF for all text files.
+
+### M1 — Server foundation
+- **T1.1** `server/` Go module: configuration (file + environment), `slog` JSON, graceful shutdown.
+  Unit tests for the configuration.
+- **T1.2** Two listeners: admin (plain HTTP on the internal network) and TV (TLS with a development
+  certificate). Health endpoints and the `healthcheck` subcommand. Test: admin routes don't exist on the
+  TV listener and vice versa.
+- **T1.3** PostgreSQL: pgxpool, goose migrations embedded and applied at start-up, sqlc wired up, and a
+  testcontainers helper.
+- **T1.4** `api/admin.yaml` (first: health) with oapi-codegen. CI fails if generated code is out of date.
+- **T1.5** Dockerfile (distroless, non-root); a development `docker-compose.yml` with server and db,
+  health checks and log settings.
+- **T1.6** CI: vet, tests with a real Postgres, image build.
+
+**Acceptance**
+- `docker compose up` brings server and db to healthy.
+- CI runs the database tests against real Postgres.
+- Code generation is reproducible.
+
+### M2 — Sign-in and sessions
+- **T2.1** A fake OpenID provider (Go): a test helper, plus a development command for local sign-in
+  without Entra.
+- **T2.2** Sign-in, callback and sign-out (authorization code with PKCE, state, nonce). Sessions in
+  Postgres. Cookie Secure, HttpOnly, SameSite=Lax. Return to the originally requested page.
+- **T2.3** Roles from the `roles` claim; Admin wins; a user in neither role gets "not authorized". The
+  route → role table is tested.
+- **T2.4** Refresh tokens encrypted with AES-GCM. Hourly refresh: roles updated; rejected → session
+  ended; unreachable → kept and retried. Tested with the fake provider and `synctest`.
+- **T2.5** CSRF token, `CrossOriginProtection`, CSP and the frame ban.
+- **T2.6** `GET /me`: name, role, CSRF token.
+
+**Acceptance**
+- Every path in SPEC §4.3 is covered by tests against the fake provider.
+- A session survives a server restart.
+- A real Entra sign-in works once P3 has passed.
+
+### M3 — Franchises, stores and the history log (server)
+- **T3.1** Name rules: NFC, case folding, length and characters. Unit tests (ß, Cyrillic, Ң/Ө/Ү,
+  combining marks).
+- **T3.2** Schema and sqlc for franchises and stores, with `name_key` partial unique indexes, `revision`
+  and UUIDv7.
+- **T3.3** History log: table with the UPDATE/DELETE trigger, a writer used inside transactions,
+  snapshots, `caused_by`, and id resolution for display (live, renamed since, deleted).
+- **T3.4** Franchise operations (create, rename, description, archive with warning, un-archive,
+  delete). Op-reference tests: permission, precondition, history entries.
+- **T3.5** Store operations, including move with rename and un-archive under an archived parent. Rules
+  that involve TVs are completed in M7.
+- **T3.6** Optimistic locking: a stale revision gives the "changed by someone else" code.
+- **T3.7** History queries: per entity (with the "include children" toggle) and global, with filters and
+  name search over snapshots.
+
+**Acceptance**
+- The op-reference rows for franchises and stores pass, except their TV effects, which are listed as
+  pending.
+- The history trigger refuses changes.
+- Name uniqueness holds under concurrent inserts (a database test).
+
+### M4 — GUI foundation
+- **T4.1** `web/`: Vite, TypeScript strict, Mantine, React Router, TanStack Query, the generated
+  client with CSRF and conflict middleware. Dev server proxying `/api` to the admin listener.
+- **T4.2** Shell: top bar, sidebar, user menu; login page; Not authorized page.
+- **T4.3** i18n: i18next with en/ru/ky files and the language selector (SPEC §12.14). A CI check that
+  all keys and server message codes exist in every language. Texts per Q4.
+- **T4.4** Franchise and store pages: lists, detail pages, create, edit, move, archive and delete
+  dialogs with their warnings.
+- **T4.5** History tab and global History page.
+- **T4.6** Playwright: sign in with the fake provider, create, rename and move a store, see the history;
+  switching language keeps form input.
+
+**Acceptance**
+- A manager can do every franchise and store operation in the GUI in all three languages.
+- Playwright runs in CI.
+
+### M5 — Image-slots and placeholders (server + GUI)
+- **T5.1** Upload checks: size cap, dimensions and CMYK from the header, our own EXIF-rotation and
+  animated-PNG parser. Unit tests with crafted files.
+- **T5.2** File storage: temporary file, SHA-256, rename into place, UUID names. Thumbnails (JPEG,
+  transparency on black).
+- **T5.3** Slots: create with the 1080p image, rename, description, upload, replace and remove sizes,
+  version register, rollback, move, archive, un-archive, delete (blocking by TVs completed in M7).
+  Op-reference tests.
+- **T5.4** Placeholder sets: upload, replace, remove a size or the whole set (empty-set version),
+  rollback, including restoring a removed set.
+- **T5.5** Size-class selection (SPEC §7.5) as a pure function, unit-tested against the spec's examples.
+- **T5.6** GUI: slot list and detail pages (Images, Versions, History tabs), drag-and-drop with browser
+  pre-checks and upload progress, rollback and remove warnings, and the franchise's Placeholder tab.
+
+**Acceptance**
+- Every rule of SPEC §7.2 is covered by crafted-file tests.
+- The slot and placeholder op-reference rows pass, except their TV effects.
+- Thumbnails survive slot deletion.
+
+### M6 — PKI and TV registration (server + GUI + tvsim)
+- **T6.1** `server/cmd/ca`: creates the root, both intermediates and the server certificate, plus test
+  certificate sets. Built from P1.1, now with tests.
+- **T6.2** TV listener TLS: optional client certificate, trusted intermediates (two during a
+  replacement), record check → "unknown" / "revoked". Server certificate reload without restart.
+- **T6.3** `api/tv.yaml` (versioned): registration, request stream, time. Written and reviewed before
+  the handlers.
+- **T6.4** Registration endpoint, request stream (approved / dismissed, immediate outcome on reopen),
+  Android ID rules, rate limit and stream cap, request expiry.
+- **T6.5** Register (creates the TV record and signs the certificate), dismiss, un-dismiss. Certificate
+  journal with replay at start-up.
+- **T6.6** `server/cmd/tvsim`: registration and waiting for approval.
+- **T6.7** GUI: Pending and Dismissed tabs; Register dialog with the orientation picker, slot picker and
+  mismatch warning.
+
+**Acceptance**
+- A `tvsim` TV registers through the GUI and receives a working certificate.
+- Restoring an older database and replaying the journal neither revives a revoked certificate nor
+  loses a renewal (a test).
+- Rate limits answer as specified.
+
+### M7 — TV operations and protocol (server + tvsim)
+- **T7.1** `api/tv.yaml`: main stream, events, re-check, menu and placeholder downloads, reports,
+  renewal, APK. This becomes the contract M9 builds against.
+- **T7.2** SSE hub: connections by TV and fingerprint, heartbeats, events after commit, closing on
+  revocation, re-key and expiry; online/offline and last seen.
+- **T7.3** Re-check; conditional downloads (304, ETag, refused, "none"); reports (draw resolution,
+  permissions, screen state, app version) compared on the server.
+- **T7.4** TV operations: rename, description, move, rotation (same and other orientation), language,
+  assign and unassign, archive, un-archive, revoke, delete (archived and expired), re-key / Replace
+  certificate (disabled while connected). Op-reference tests **with events**.
+- **T7.5** The TV effects left pending in M3 and M5: store archive cascade, moves unassigning slots, slot
+  delete blocked by active TVs, placeholder events.
+- **T7.6** Renewal (pending renewal, replacement after first use, lost replies), the expiry scheduler,
+  automatic deletion of revoked records, the time endpoint.
+- **T7.7** `tvsim` completed: SSE, re-check, downloads, reports, renewal. Also runs N TVs at once.
+
+**Acceptance**
+- Every op-reference row passes, history and events included.
+- `tvsim` follows every server change.
+- 300 simulated TVs reconnect after a server restart without errors (local load test).
+
+### M8 — TV pages in the GUI
+- **T8.1** TV list with filters and inactive states.
+- **T8.2** TV detail: display, serving info, device, permissions, re-key box, history. Edit dialog with
+  the store-change and orientation rules.
+- **T8.3** Slot pages completed: TVs tab, fallback warnings.
+- **T8.4** Playwright with `tvsim`: register, assign, change rotation, archive, revoke.
+
+**Acceptance**
+- Every TV operation is possible in the GUI.
+- The shown state matches what `tvsim` reports.
+
+### M9 — TV app
+Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
+- **T9.1** `tv/` project: Compose, the state machine with every row of SPEC §11.5 as JVM tests.
+- **T9.2** Keys, certificate request, key manager, trust manager. Built from P1.2, now with JVM tests
+  against the CA tool's test certificates and emulator tests.
+- **T9.3** Registration screens: code, Android ID, Register button, "Registration rejected".
+- **T9.4** Main connection: SSE, backoff and jitter, time endpoint, re-check, conditional downloads into
+  temporary files with hash checks, DataStore state, wiping.
+- **T9.5** Display: rotation, fitting, the overlay, the text fallback, decision order (SPEC §11.6),
+  per-TV language (en/ru/ky).
+- **T9.6** Foreground service, boot start, screen on/off, the 15-minute return, reports. Built from P2.
+- **T9.7** Renewal and expiry by server time; revocation; "unknown".
+- **T9.8** Manual checklist (SPEC §14.7) on every TV model.
+
+**Acceptance**
+- The JVM and emulator tests pass in CI.
+- The manual checklist passes on every model.
+- A TV runs for a week against a staging server without intervention.
+
+### M10 — App updates
+- **T10.1** Verify the Avast libraries (R7); otherwise switch to `apksigner`.
+- **T10.2** APK upload: package name, signing key, higher version, ≤ 200 MB; history entry; event.
+- **T10.3** GUI App updates page (versions, TV counts).
+- **T10.4** TV: APK download with jitter and hash check, "Update available" note, install on OK.
+- **T10.5** Release checklist for hand signing (R10).
+
+**Acceptance**
+- An update from version n to n+1 installs on every TV model.
+- A wrongly signed or lower-version APK is refused.
+
+### M11 — Dashboard
+- **T11.1** Summary cards and the offline list.
+- **T11.2** Every Needs attention rule (SPEC §12.3) as a tested query, including certificate, CA and
+  Entra-credential expiry.
+- **T11.3** Recent activity; refresh every 30 s; franchise filter.
+
+**Acceptance**
+- Each Needs attention rule has a test that makes it appear and disappear.
+
+### M12 — Production deployment
+- **T12.1** Caddy image with the GUI; Caddyfile (TLS-ALPN, HSTS, CSP, `/api` proxy); the Caddy data mount.
+- **T12.2** Release workflow: tag → images in GHCR → production `docker-compose.yml` with `.env`.
+- **T12.3** Setup guide (SPEC §13.5) and the offline CA ceremony with `cmd/ca`.
+- **T12.4** Backups per O12 (needs your decision); a restore test.
+- **T12.5** Staging installation; load test with 300 `tvsim` TVs against it.
+
+**Acceptance**
+- A fresh host is set up from the guide alone.
+- A restore test succeeds.
+- The load test passes on the target hardware.
+
+### M13 — Pilot
+- **T13.1** One store: its TVs set up with the first-time checklist (SPEC §11.14).
+- **T13.2** Two weeks of operation; issues fixed; then rollout to the other stores.
+
+**Acceptance**
+- The pilot store runs two weeks with no manual intervention on the TVs.
+
+---
+
+## 5. First implementation task
+
+1. **T0.1** (minutes): line endings, ignore rules and README, so the first code commit is clean.
+2. **P0, inspect the TV sample** (about an hour, with adb): it decides whether the spec's Android 11
+   minimum and the Keystore assumption hold for the off-brand hardware, before anything is built on
+   them. It needs only the TV and a USB or network connection.
+3. **P1.1, the Go side of the mutual-TLS PoC.** It tests the riskiest assumption, needs no hardware or
+   accounts, and P1.2 on the TV needs it as its counterpart. Done when the Go test clients show:
+   - no certificate: only the registration and time endpoints work;
+   - valid certificate: accepted;
+   - expired certificate: rejected in the handshake;
+   - certificate from the wrong intermediate: rejected;
+   - "unknown" and "revoked": answered explicitly;
+   - SSE heartbeats: arrive every 30 s.
+
+P0 and P1.1 are independent; P0 first is better if the sample is at hand, because a failure there changes
+P1's target.
+
+---
+
+## 6. Questions
+
+### Answered (2026-12-04)
+| # | Question | Answer | Consequence |
+|---|---|---|---|
+| Q1 | Entra ID P1 or P2? | **P1** | R6 resolved; SPEC §4.1 |
+| Q2 | TV models? | **Chinese off-brand TVs; a sample is available** | P0 added; R1 and R4 more likely; R11 added; SPEC §1.3 |
+| Q3 | Staging host and a store for the field test? | **No** | P4 deferred; P3 runs locally; R5 handled by asking the stores' network contacts meanwhile |
+| Q4 | Russian and Kyrgyz texts? | **Claude drafts, a native speaker reviews** | SPEC §11.13 |
+| Q5 | Slim `CLAUDE.md`? | **Yes** | Done: `CLAUDE.md` is a working guide; SPEC is the only full record |
+| Q7 | Defaults in §1.3? | **Yes** | Recorded in SPEC §1.3, §5.1, §9.2, §12.1 |
+
+### Open
+| # | Question | Why it matters |
+|---|---|---|
+| Q6 | GitHub: which account or organisation owns the repository, and do you want **pull requests with green CI** into `main`, or direct commits? | T0.2 |
+| Q8 | What does the TV sample report as its Android version (Settings → About, or P0 finds out)? | Below Android 11 the spec's minimum conflicts with the hardware |
