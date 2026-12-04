@@ -111,8 +111,9 @@ its franchise is derived from the store). Image-slots and placeholder sets belon
 | version           | bumped on every image change (upload, replace, remove, rollback) |
 
 "Created" / "Last changed" (time + user) are not stored fields: the GUI shows them on the detail pages
-of franchises, stores, slots and TVs, read from the history log (first and latest entry; for TVs,
-"Created" = `registered`).
+of franchises, stores, slots and TVs, read from the history log (first entry, and the latest entry
+**made by a person** — automatic System entries such as renewals don't count; for TVs, "Created" =
+`registered`).
 
 No scheduling: a slot shows one fixed set of images, changed by hand.
 
@@ -413,8 +414,8 @@ Certificate-based (mutual TLS, server-side CA).
   - **slot un-archived** — TV switches back to the slot's image
   - **placeholder changed** — franchise placeholder uploaded / replaced / removed (size or whole set) / rolled back,
     **or the TV's placeholder set changes**: the TV (or its store) moves to another franchise, or its
-    rotation changes across orientations. The TV fetches the new one (see "Getting the image" for
-    what is shown meanwhile).
+    rotation changes across orientations. The TV fetches the new one and swaps it in when complete
+    (see "Getting the image").
   - **TV archived / TV un-archived** — see "TVs and archiving"
   - **certificate revoked** — server closes the connection
   - **app update available** — see "App updates"
@@ -453,11 +454,17 @@ Certificate-based (mutual TLS, server-side CA).
 - The TV writes the download to a **temporary file**, **verifies it against the hash the server sent**,
   and swaps it in only when complete and correct — a broken download never replaces a working menu.
   Failed downloads are retried with the usual backoff.
-- **While a replacement is on its way** (new version, another slot, changed placeholder), the TV
-  **keeps showing the current image** until the replacement is complete. It drops an image at once
-  only when nothing will replace it (slot unassigned, placeholder set removed), the TV moved to
-  another franchise (other brand), or its orientation changed (would be shown sideways). Archived TV /
-  archived slot: the menu image is deleted at once, as before.
+- **Changing vs dropping** — the server decides; the TV never deduces anything from names or
+  rotations:
+  - **Changed** (new version, another slot, changed placeholder — also another franchise's or
+    orientation's placeholder after a move / rotation change): the TV downloads the new file, swaps it
+    in, then discards the old one. The old image stays up until the new one is complete.
+  - **Dropped** only when **nothing replaces** it; the server's message itself is the instruction (no
+    separate "drop"): "assignment changed → none", "TV archived", "slot archived" → drop the menu
+    image; placeholder answer **"none"** (set removed / no set for the new franchise or orientation) →
+    drop the placeholder.
+  - Offline TVs get the same signals from the download answers on reconnect ("not modified" = keep,
+    new file = change, "none" / refused = drop).
 - The placeholder works the same way via its own request (never refused for slot reasons).
 
 ## TV app runtime (AGREED)
@@ -489,7 +496,8 @@ Certificate-based (mutual TLS, server-side CA).
   the server rejects it unless it has **our package name**, is signed with **our signing key**
   (fingerprint from server config) and has a **higher version number**. Max 200 MB. Logged as `app_uploaded`.
 - The server pushes **"app update available"** via SSE (offline TVs see it on reconnect); the TV
-  downloads the APK in the background while the menu keeps showing.
+  downloads the APK in the background while the menu keeps showing, and **verifies it against the
+  hash the server sends with it** before offering it for installation.
 - The TV shows a small **"Update available"** note in the **bottom-left corner** (the overlay's style;
   the overlay is bottom-right); Android's install dialog opens only
   when someone presses **OK** on the remote while the menu is on screen.
@@ -649,7 +657,9 @@ Image-slots, History, App updates (Admin only).
   - **active** TVs running an **outdated app version > 7 days**;
   - TVs with a **waiting re-key request**;
   - **CA expiry**: server TLS certificate ≤ 60 days, TV intermediate ≤ 1 year, server intermediate
-    ≤ 2.5 years before expiry.
+    ≤ 2.5 years before expiry;
+  - **Entra credential expiry** ≤ 60 days (client secret: ≤ 2 years; expiry date kept in the server
+    config; renewed manually — if it lapses nobody can sign in).
 - **Recent activity**: last ~10 history-log entries, link to the full History page.
 - **Live updates via AJAX**: data is fetched in the background (~every 30 s) and updated in place —
   no page reload.
@@ -677,8 +687,9 @@ Image-slots, History, App updates (Admin only).
   navigation; with Strict the cookie isn't sent and sign-in fails or loops), and every state-changing admin API call must carry a **CSRF token** known
   only to our GUI page.
 - **Role re-check on each token refresh** (~hourly): role updated if changed; session ended if the
-  user is in neither group. If the **refresh itself fails** (account disabled / deleted, token
-  revoked), the session **ends at once**.
+  user is in neither group. If Microsoft **rejects** the refresh (account disabled / deleted, token
+  revoked), the session **ends at once**; if Microsoft **can't be reached**, the session is kept and
+  the refresh retried.
 - The two Entra groups are mapped to Entra **app roles** ("MenuManager", "Admin"); the server reads
   the token's `roles` claim.
 - Tenant policies (e.g. Conditional Access) may still force earlier re-authentication.
@@ -814,6 +825,10 @@ Image-slots, History, App updates (Admin only).
     the server; the root and server-intermediate keys are **not** here — they're offline)
 - Backup = `pg_dump` + copies of the images and secrets folders. Backups contain the **TV intermediate
   key**, so they must be **encrypted and access-restricted**.
+- **Schedule**: automated **weekly** backup; keep the last **8 weekly** copies and **one per month for a
+  year**; test a restore once after setup and after major changes. (Restoring loses up to a week;
+  renewals since then come back via the certificate journal if the secrets folder survived, otherwise
+  those few TVs re-register.)
 - The **offline keys** (root CA, server intermediate, app signing key) are backed up **separately and
   offline** — never together with the server backups.
 - **Certificate journal**: the server appends every **issued, replaced and revoked** TV certificate

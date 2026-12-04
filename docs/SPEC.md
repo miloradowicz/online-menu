@@ -189,7 +189,8 @@ Android TV ── TLS :8443, tv.example.com (private CA, client certificates) �
 The server needs at least:
 - the GUI hostname (for Caddy), and the TV hostname and port (the same values are built into the APK);
 - the Entra tenant ID, application (client) ID and client credential (where the credential is kept:
-  (impl.)), and the app role names `MenuManager` and `Admin`;
+  (impl.)), the credential's **expiry date** (for the Dashboard warning, §12.3), and the app role names
+  `MenuManager` and `Admin`;
 - the app's **package name** and the **signing-certificate fingerprint** that uploaded APKs must have;
 - the trusted TV intermediate(s): two during a replacement (§9.1);
 - the paths of the images and secrets folders;
@@ -197,7 +198,7 @@ The server needs at least:
   20 each, §9.2).
 
 ### 3.8 Backups and retention
-- **Backup** = `pg_dump` + copies of the images and secrets folders.
+- **Backup** = `pg_dump` + copies of the images and secrets folders, **weekly**, automated (§13.2).
 - Backups contain the **TV intermediate key**, so they must be **encrypted and access-restricted**.
 - The **offline keys** (root CA, server intermediate, app signing key) are backed up **separately and
   offline**, never together with the server backups.
@@ -264,8 +265,9 @@ The server needs at least:
 - **Sessions are stored in the database**, so a server restart signs no one out. Entra **refresh tokens
   are stored encrypted**, with the key in the secrets folder.
 - **Role re-check on each token refresh** (about hourly): the role is updated if it changed; the
-  session ends if the user is in neither group any more. If the **refresh itself fails** (account
-  disabled or deleted, refresh token revoked), the session **ends at once**.
+  session ends if the user is in neither group any more. If Microsoft **rejects** the refresh (account
+  disabled or deleted, refresh token revoked), the session **ends at once**. If Microsoft simply
+  **can't be reached** (outage, network problem), the session is kept and the refresh retried later.
 - Tenant policies (e.g. Conditional Access) may still force earlier re-authentication.
 - After sign-in the user lands on the Dashboard, or on the page they originally requested.
 - Sign-ins, sign-outs and access denials are **not** written to the history log.
@@ -1153,14 +1155,21 @@ certificate. Events are **notifications, not pointers to files**:
   retried. Failed downloads are retried with the usual backoff.
 - Cost: on every reconnect and image / placeholder event, each TV makes these two small requests even
   when nothing changed; a "not modified" answer is a few hundred bytes.
-- **While a replacement is on its way** (new version, another slot, changed placeholder), the TV **keeps
-  showing the current image** until the replacement is complete. It drops an image at once only when
-  keeping it would be wrong:
-  1. nothing will replace it (slot unassigned, placeholder set removed);
-  2. the TV moved to another franchise (the image belongs to another brand);
-  3. the TV's orientation changed (the image would be shown sideways).
-
-  Archived TV / archived slot: the menu image is deleted at once, as before (§10.6).
+- **Changing vs dropping an image.** The server decides; the TV never deduces anything from names or
+  rotations.
+  - **Changed** (new version, another slot, changed placeholder, including another franchise's or
+    another orientation's placeholder after a move or rotation change): the server notifies the TV;
+    the TV downloads the new file, swaps it in, then discards the old one. **The old image stays up
+    until the new one is complete** (after a franchise move or rotation change that briefly means the
+    old brand's or a sideways placeholder).
+  - **Dropped**: only when **nothing replaces** the image. The server's message itself is the
+    instruction, no separate "drop" is sent:
+    - "assignment changed → none" (slot unassigned) → drop the menu image;
+    - "TV archived" / "slot archived" → drop the menu image;
+    - placeholder answer **"none"** (set removed, or no set for the TV's new franchise or orientation)
+      → drop the placeholder.
+  - TVs that were offline get the same signals from the download answers when they reconnect: "not
+    modified" = keep, a new file = change, "none" / refused = drop.
 - **APK**: §11.12.
 
 ### 10.5 Reconnect and jitter
@@ -1176,11 +1185,11 @@ certificate. Events are **notifications, not pointers to files**:
 |---|---|
 | image changed | re-check; after 0–60 s, conditional download of the menu image; swap a new file in when complete and verified |
 | assignment changed → new slot | download the new slot's image; keep showing the current image until the new one is complete |
-| assignment changed → none | assignment state "none"; show the placeholder with "No menu assigned"; (derived) drop the cached menu image |
+| assignment changed → none | assignment state "none"; drop the cached menu image; show the placeholder with "No menu assigned" |
 | display info changed | store the new display info; re-render (rotation within an orientation: re-render the cached image, no download) |
 | slot archived | assignment state "slot archived"; delete the cached menu image (keep the placeholder); show the placeholder with "Menu archived" |
 | slot un-archived | assignment state back to "assigned"; re-download the slot's image and show it |
-| placeholder changed | after 0–60 s, fetch the new placeholder; keep showing the cached one until the new one is complete. Drop it at once only if the answer is "none" (set removed), the TV moved to another franchise, or its orientation changed (derived: the TV sees the last two from its display info) |
+| placeholder changed | after 0–60 s, conditional download of the placeholder; keep showing the cached one until the new one is complete, then swap. If the answer is "none", drop the cached placeholder (§10.4) |
 | TV archived | set the persistent "archived" flag; delete the cached menu image (keep the placeholder); show the placeholder with "Display inactive" |
 | TV un-archived | clear the flag; resume normal behaviour (re-check, download the menu) |
 | certificate revoked (event or "revoked" answer) | stop; don't reconnect; wipe all data except the revoked flag; show the Register button (§11.9) |
@@ -1255,7 +1264,7 @@ Bringing a screen to the front needs "Display over other apps"; a foreground ser
 | **Assignment state**: assigned / none / slot archived | from the server | wipe |
 | **Display info**: rotation, TV language, TV, store and franchise names | from the server, at registration and on every change | wipe |
 | Cached **menu image** + its hash | a download completes and is verified | replaced by a new one; TV archived; slot archived; slot unassigned (derived); wipe |
-| Cached **placeholder** + its hash | a download completes and is verified | replaced by a new one; no set any more ("none"); TV moved to another franchise; orientation changed; wipe |
+| Cached **placeholder** + its hash | a download completes and is verified | replaced by a new one; the server answers "none"; wipe |
 | **Last known server time** | every server response (forward only) | never (derived) |
 | Downloaded APK (derived) | download completes | after installing (derived) |
 
@@ -1367,7 +1376,8 @@ The event-by-event reactions are in §10.6. In addition:
 - The server pushes **"app update available"** via SSE; offline TVs see the new version in their
   re-check when they reconnect.
 - The TV downloads the APK **in the background** (after a random 0–10 minute wait) while the menu keeps
-  showing.
+  showing, and **verifies it against the hash the server sends with it** before offering it for
+  installation; a broken download is discarded and retried.
 - The TV then shows a small **"Update available"** note in the **bottom-left corner** (§11.7). Android's install dialog opens
   **only when someone presses OK** on the remote while the menu is on screen; it never pops up by
   itself and covers the menu.
@@ -1425,7 +1435,8 @@ The event-by-event reactions are in §10.6. In addition:
   below. Archived (frozen) entities show only Un-archive / Delete.
 - **Archived rows** are greyed out and hidden unless "show archived" is on.
 - **Created / Last changed** (time + user) on the detail pages of franchises, stores, slots and TVs,
-  taken from the history log: the first entry (for TVs: `registered`) and the latest entry about that
+  taken from the history log: the first entry (for TVs: `registered`) and the latest entry **made by a
+  person** (automatic System entries such as renewals don't count; they stay in the History tab) about that
   entity.
 - **Times** are stored in UTC and shown in the **viewer's local time zone**, formatted per the GUI
   language.
@@ -1480,7 +1491,9 @@ The event-by-event reactions are in §10.6. In addition:
     upload of the first version newer than the one the TV runs);
   - TVs with a **waiting re-key request**;
   - **CA expiry**: server TLS certificate ≤ 60 days, TV intermediate ≤ 1 year, server intermediate
-    ≤ 2.5 years before expiry.
+    ≤ 2.5 years before expiry;
+  - **Entra credential expiry** ≤ 60 days (date from the server configuration). When it passes, nobody
+    can sign in to the GUI, so this must be renewed in time.
 - **Recent activity**: the last ~10 history entries, with a link to the History page.
 - **Live updates via AJAX**: data is fetched in the background about every 30 s and updated in place,
   without reloading the page.
@@ -1638,10 +1651,17 @@ Used in the Register dialog and in TV edit.
 | Root CA | ~20 years | needs an app update (built into the APK) | — |
 | TV certificates | 180 days | automatically by the TVs, from day 90 | card: expiring ≤ 30 days |
 | App signing key | ~30 years | **never changes** | — |
+| Entra client credential (secret or certificate) | secret: ≤ 2 years (Microsoft's limit) | **manually**: create a new one in Entra, put it and its expiry date into the server configuration | ≤ 60 days before expiry |
 
 ### 13.2 Backup and restore
 - **Back up**: `pg_dump`, the images folder (with thumbnails and APKs) and the secrets folder; encrypt
   and restrict access (they contain the TV intermediate key).
+- **Schedule**: an automated **weekly** backup (scheduled task on the host); keep the last **8 weekly**
+  copies and **one per month for a year**. **Test a restore** once after setting it up and after major
+  changes.
+  - Consequence: restoring a backup up to a week old loses that week's changes. TV renewals since then
+    are recovered from the certificate journal if the secrets folder survived; otherwise those TVs get
+    "unknown" and must be registered again (few per week, as renewals are spread out).
 - **Separately and offline**: root CA key, server intermediate key, app signing key, never together
   with the server backups.
 - **After restoring the database**, the server replays the certificate journal at start-up (§3.9).
@@ -1665,7 +1685,7 @@ Used in the Register dialog and in TV edit.
 3. Create the app signing keystore (once, ~30 years) and back it up offline.
 4. Build the APK with the TV hostname and port and the root CA certificate built in.
 5. Register the GUI app in Entra (single tenant) with the app roles `MenuManager` and `Admin`, assigned
-   to the two groups.
+   to the two groups; put the client credential and its expiry date into the server configuration.
 6. DNS for both hostnames; publish ports 443 and 8443 only; start the three containers.
 7. If the stores reach the internet through one shared address, raise the registration limits (§9.2).
 
@@ -1697,7 +1717,7 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | Re-key refresh | Device model and Android version | Device model and resolution |
 | Registration code | Prefix of the certificate fingerprint | Prefix of the public-key fingerprint (no certificate exists yet) |
 | TV's check of the server certificate | Validity dates ("not before" and "not after") against the last known server time | Only "not after"; "not before" ignored, since the lagging time would lock TVs out after a server certificate renewal |
-| "Placeholder changed" on the TV | Drop the cached placeholder, then fetch the new one | Keep showing it until the replacement is complete; drop it at once only if the set was removed, the TV moved to another franchise, or its orientation changed |
+| "Placeholder changed" on the TV | Drop the cached placeholder, then fetch the new one; later (O9) also TV-side drops on franchise move / orientation change, detected from display info | Keep showing it until the replacement is complete; drop only on the server's signal (unassigned, archived, "none"). The TV deduces nothing from names or rotations |
 | Dashboard: missing placeholder | Franchise has TVs of an orientation without a set | Only while an active TV has no slot or an archived slot and there is no set for its orientation |
 | GUI language | Follows the browser's language; English and Russian | Selectable on the login page and in the top bar, applied immediately, remembered per browser; browser language is the default. Kyrgyz added (GUI and TV app) |
 | TV app language | Follows the TV's system language only | Per-TV language setting in the GUI ("System default" keeps the old behaviour), sent with the display info |
@@ -1738,6 +1758,9 @@ Don't propose these again without a new reason.
 | Image hashes in the re-check response | Conditional download instead: one request, no race with an upload |
 | Rejecting PNGs with transparency | Accepted; transparent areas shown as black |
 | A "restart the app on the TV" note in the Un-dismiss confirmation | Not wanted |
+| TV-side detection of franchise moves / orientation changes to drop images early | The server decides; a franchise rename would have looked like a move |
+| Ending the session when Microsoft can't be reached | Only a rejected refresh ends it; an outage would sign everyone out |
+| Daily backups | Weekly is enough; menus change rarely |
 | A 10-character registration code | 8 characters suffice, given physical presence and the 7-day window |
 
 ---
