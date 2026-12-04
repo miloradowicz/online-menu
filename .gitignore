@@ -1,0 +1,25 @@
+# Keys, keystores and secrets: never committed (SPEC §3.6, §11.15, §14.1).
+# The CA keys and the APK signing keystore stay offline; CI builds unsigned APKs.
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+secrets/
+.env
+.env.*
+!.env.example
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+
+# Claude Code's personal settings
+.claude/settings.local.json
+
+# Each part (server/, web/, tv/) gets its own .gitignore when it is created.

@@ -192,9 +192,9 @@ Each milestone lists its tasks (each separately testable) and its acceptance cri
 tests" are the table-driven tests built from SPEC §6.7.
 
 ### M0 — Repository setup
-- **T0.1** `.gitattributes`: LF line endings, binary for images, APKs and keystores. `.gitignore`: Go,
-  Node, Gradle, local deployment files, secrets. A README with the folder layout and a pointer to the
-  spec.
+- **T0.1** `.gitattributes`: LF line endings, binary for images, APKs and keystores. Root `.gitignore`:
+  secrets, keys, `.env`, OS and editor files; each part (`server/`, `web/`, `tv/`) adds its own
+  `.gitignore` when it is created. A README with the folder layout and a pointer to the spec.
 - **T0.2** A private GitHub repository; push `main`. Owner and branch protection per Q6 (open).
 - **T0.3** A GitHub Actions workflow skeleton; each part adds its job when it appears.
 - **T0.4** `poc/README.md` with the PoC rules (§3).

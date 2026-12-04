@@ -1,0 +1,20 @@
+# Text files: LF in the repository and in every working copy, on every OS.
+# Overrides Git for Windows' core.autocrlf=true for this repository.
+* text=auto eol=lf
+
+# Windows batch files need CRLF (e.g. the Gradle wrapper's gradlew.bat).
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files: never converted, never diffed as text.
+*.png      binary
+*.jpg      binary
+*.jpeg     binary
+*.ico      binary
+*.apk      binary
+*.aab      binary
+*.jar      binary
+*.jks      binary
+*.keystore binary
+*.p12      binary
+*.der      binary
