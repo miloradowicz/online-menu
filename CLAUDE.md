@@ -9,6 +9,10 @@ Status: design phase. **Do not write code until the user explicitly says so.**
 When a later decision conflicts with an earlier one, the later one wins — but always point out
 the conflict to the user (what it overrides) before recording it.
 
+**Full specification: `docs/SPEC.md`**: every case, derived rules, the per-operation reference
+(history entries, SSE events), the decision log and the open points (O1–O11). This file is the
+condensed version; keep both in sync.
+
 ## Hierarchy & common fields (AGREED)
 Franchise → Store (exactly one franchise) → TV (exactly one store; the TV record has a **store** field,
 its franchise is derived from the store). Image-slots and placeholder sets belong to a franchise.

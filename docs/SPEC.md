@@ -1,0 +1,1730 @@
+# Online Menu — Project Specification
+
+| | |
+|---|---|
+| **Status** | Design complete. Implementation not started: **no code until the user explicitly says so.** |
+| **Date** | 2026-12-04 |
+| **Condensed version** | `CLAUDE.md` (auto-loaded project context; first committed in `7f0f4d5`) |
+| **This file** | The complete specification for the implementation stage. It stands in for the design discussion itself, which is no longer available. |
+
+**Reading conventions**
+- Everything here is **agreed** unless it is marked:
+  - **(derived)**: not discussed explicitly, but follows from the agreed rules. Implement it as written unless the user decides otherwise.
+  - **(impl.)**: deliberately left to the implementation stage (§15).
+  - **→ O*n***: an open point with a recommendation (§16). Not decided.
+- **Change rule:** a later decision overrides an earlier one, but every conflict is pointed out to the user before it is recorded. Update this file and `CLAUDE.md` together.
+- "Manager" means the **Menu manager** role. **M/A** in tables means "managers and admins".
+- Names in examples (`tv.example.com`, "Burgers board", "Downtown #12", code "ABCD") are illustrations only.
+
+## Contents
+1. Overview
+2. Glossary
+3. Architecture & deployment
+4. Users, roles & GUI security
+5. Domain model
+6. Lifecycle rules: archive, delete, move, assign
+7. Images: slots, placeholders, serving
+8. History log
+9. TV authentication & registration
+10. TV ↔ server protocol
+11. TV app
+12. Web admin GUI
+13. Operations & maintenance
+14. Decision log: superseded and rejected alternatives
+15. Deferred to implementation
+16. Open points (not decided)
+
+---
+
+## 1. Overview
+
+### 1.1 What the system does
+Digital menu boards. Stores show their menus on Android TVs. Each menu is a **single static picture**
+shown full-screen. Managers upload the pictures in a web GUI, keep them in **image-slots**, and assign
+a slot to each TV. Changes are pushed to the TVs right away. There is **no scheduling**: a slot shows one
+fixed set of images until someone changes it by hand.
+
+### 1.2 Parts
+| Part | Responsibility | Technology |
+|---|---|---|
+| **Android TV app** | Registers with the server by certificate; downloads, caches and shows its menu image full-screen (rotated and scaled on the TV); shows a placeholder or text when it has no menu; stays online in a foreground service; installs app updates. | Kotlin, Android 11+ |
+| **Server** | Admin API for the GUI; TV API (mutual TLS); PostgreSQL; image, thumbnail and APK files on disk; signs TV certificates; pushes events over SSE; keeps the history log. | Go |
+| **Web admin GUI** | Manages franchises, stores, TVs, image-slots, placeholders, pending registrations and app updates; shows the history and a dashboard. | React, served by Caddy |
+
+### 1.3 Expected scale
+Under two dozen stores with about a dozen TVs each (≈ 300 TVs) for the next 5 years. One Go server and
+one PostgreSQL instance are ample; no clustering is planned (derived).
+
+### 1.4 Principles
+- **The server is the source of truth.** The TV caches what it needs to keep working offline and
+  re-checks its state on every connection.
+- **Push, then pull.** SSE events are notifications only; the TV then asks for its state and downloads
+  what changed. No safety-net polling.
+- **Images are served as uploaded.** The TV rotates and scales them. The server's only image processing
+  is making thumbnails.
+- **Machines use certificates, people use Microsoft accounts.** TVs authenticate with client
+  certificates from a private CA; GUI users sign in with Microsoft Entra ID.
+- **Two-stage deletion.** Archive first, then delete. Archived entities are frozen.
+- **Nothing is forgotten.** The history log uses snapshot references and, like old image versions and
+  thumbnails, is kept forever.
+- **Neutral texts on TVs.** Customers see "No menu assigned", never internal terms like "slot".
+- **Multilingual.** English and Russian; more languages through translation files.
+
+---
+
+## 2. Glossary
+
+| Term | Meaning |
+|---|---|
+| **Franchise** | Top-level group. Owns stores, image-slots and up to two placeholder sets. |
+| **Store** | A location. Belongs to exactly one franchise; holds TVs. |
+| **TV** | A physical Android TV running the app, and its record on the server. Belongs to exactly one store (the only exception: revoked records whose store was deleted, §6.4). Its franchise is the store's franchise. |
+| **Image-slot** ("slot") | A named menu board shared by all stores of a franchise. Has a fixed orientation and holds one image per size. Assigned to TVs. |
+| **Size** | 1080p, 768p or 720p, with exact pixel dimensions per orientation (§7.1). |
+| **Size class** | The size a TV should get, worked out from its panel resolution (§7.5). |
+| **Orientation** | Of a slot or placeholder set: landscape or portrait. Never changes. |
+| **Rotation** | Of a TV: 0°, 90°, 180° or 270°, i.e. how the panel is mounted. Set by a manager or admin: the TV can't detect it, so the server tells it. 0°/180° → landscape, 90°/270° → portrait. **90° = the image is rotated 90° clockwise** (its top faces right). |
+| **Placeholder set** | Optional per-franchise, per-orientation set of images shown when a TV has no menu to show (§7.4). |
+| **Version register** | Per slot and per placeholder set: the list of whole-set versions, used for rollback. Separate from the history log. |
+| **Version** | One whole-set snapshot: which file is used for each size. |
+| **History log** | The unified record of changes to all entities (§8). |
+| **Snapshot reference** | An id plus the name at the time, stored in a history entry so the entry survives deletion. |
+| **Cascade** | An effect on other entities caused by one action. Logged as one entry per affected entity, linked by `caused_by_entry_id`. |
+| **Active / archived** | Normal state / deactivated state of franchises, stores, slots and TVs. |
+| **Frozen** | Read-only. Archived entities offer only Un-archive and (Admins) Delete; one exception, §6.2. |
+| **Revoked** | Final TV state after its certificate was revoked. The record is kept until the latest certificate issued to it has expired, then deleted automatically. |
+| **Expired** | Final TV state after its certificate's expiry date passed. Can only be deleted. |
+| **Pending request** | Registration request from a device the server doesn't know. Waits for a manager or admin to register or dismiss it. |
+| **Re-key request** | Registration request whose Android ID belongs to an active or archived TV. Approved with **Replace certificate** (§9.7). |
+| **Dismissed device** | An Android ID whose registration requests are refused until an Admin un-dismisses it. |
+| **Code** | Short code shown on the TV while it registers: a prefix of its public-key fingerprint. The GUI shows the same code, so people can match a request to a physical TV. The **cert code** identifies a TV's certificate the same way (→ O6). |
+| **Android ID** | `Settings.Secure.ANDROID_ID`. Survives app reinstalls and data clears; changes only on a factory reset; depends on the APK signing key. |
+| **Display info** | Rotation, TV name, store name, franchise name. Sent by the server; persisted on the TV. |
+| **Assignment state** | Persisted on the TV: assigned / none / slot archived. |
+| **Diagnostic overlay** | Small text box in the bottom-right corner, over a placeholder: franchise, store, TV name, status text. |
+| **Text fallback** | Full-screen text with the same information, used when there is no placeholder for the TV's orientation. |
+| **Menu visible / hidden** | Whether the app's screen is on the TV's screen. Reported by the TV. |
+| **Online / offline** | A TV is online while its SSE connection is open. It counts as offline after 5 minutes without one. |
+| **Needs attention** | The Dashboard's list of problems (§12.3). |
+| **Server time** | The server's current time, carried in every server response. |
+| **Last known server time** | The TV's persisted, forward-only copy of the latest server time it received. Starts at the APK's build date. |
+| **Root CA, server intermediate, TV intermediate** | The private PKI between TVs and the server (§9.1). |
+| **Certificate journal** | Append-only file of issued, replaced and revoked TV certificates, replayed over the database at start-up (§3.9). |
+| **System user** | The fixed user recorded for automatic actions. |
+| **Menu manager, Admin** | The two GUI roles (§4). |
+
+---
+
+## 3. Architecture & deployment
+
+### 3.1 Technology
+| Part | Choice |
+|---|---|
+| Android TV app | Kotlin, **Android 11+** |
+| Server | Go |
+| Web admin GUI | React, built into static files |
+| Database | PostgreSQL |
+| Image, thumbnail and APK files | Server filesystem (bind mount) |
+| GUI web server and TLS | Caddy |
+| Deployment | Docker Compose, **on-premise or on a Linux VPS** |
+
+### 3.2 Containers
+| Container | Runs | Published port |
+|---|---|---|
+| `server` | Go server with two listeners: admin API (internal) and TV listener (public) | **8443** (TV listener) |
+| `frontend` | Caddy: serves the built React app, proxies `/api/...` to the admin listener, obtains the Let's Encrypt certificate | **443** |
+| `db` | PostgreSQL | none |
+
+- All containers have **Docker health checks** and an **automatic restart policy**.
+- Server logs go to **standard output** and are collected by Docker.
+
+### 3.3 Network
+```
+Admin browser ── HTTPS :443 (Let's Encrypt, HSTS) ──► frontend (Caddy)
+                                                         │ /api/...  (internal Docker network)
+                                                         ▼
+                                              server: admin API listener (not published)
+                                                         │
+                                                         ▼
+                                                        db (internal only)
+
+Android TV ── TLS :8443, tv.example.com (private CA, client certificates) ──► server: TV listener
+```
+- The host publishes only **443** (frontend) and **8443** (TV listener). The database is internal only.
+- **Two hostnames**: one for the GUI, a separate one for the TVs (e.g. `tv.example.com`) on a separate
+  port (e.g. **8443**).
+- The TV **hostname and port are built into the APK**: one build per deployment, always a hostname,
+  never an IP address.
+- Store networks must allow **outbound** traffic to the TV port.
+- The GUI and its API share one origin (Caddy proxies `/api/...`), so there is **no CORS**.
+
+### 3.4 GUI TLS
+- Let's Encrypt certificate, obtained and renewed automatically by Caddy through the **TLS-ALPN
+  challenge on port 443**. **No port 80.**
+- All GUI access is HTTPS only. The GUI sends an **HSTS** header, so browsers always use HTTPS after
+  the first visit.
+
+### 3.5 Server listeners
+- **Admin API listener**: on the internal Docker network only, not published; reached through Caddy's
+  proxy.
+- **TV listener**: public. The Go server **terminates TLS itself** and verifies client certificates and
+  their records (§9.2). There is no reverse proxy in this path.
+- Admin routes don't exist on the TV listener, and TV routes don't exist on the admin listener.
+
+### 3.6 Storage (bind mounts)
+| Host path | Contents |
+|---|---|
+| `/srv/online-menu/images` | Slot and placeholder image files; **history thumbnails** and **uploaded APKs** in their own subfolders. Covered by the same backup. |
+| `/srv/online-menu/pgdata` | PostgreSQL data |
+| `/srv/online-menu/secrets` | TV intermediate CA key and certificate; server TLS certificate, chain and key; the key that encrypts stored refresh tokens; the certificate journal. **Readable only by the server.** |
+
+- The **root CA key** and the **server intermediate key** are never on the server. They are kept offline.
+- Image files are **never changed in place** (derived): every upload is a new file, versions reference
+  files, and whole-set versions share files.
+- Folder layout and file naming inside the mounts: (impl.).
+
+### 3.7 Server configuration (derived)
+The server needs at least:
+- the GUI hostname (for Caddy), and the TV hostname and port (the same values are built into the APK);
+- the Entra tenant ID, application (client) ID and client credential (where the credential is kept:
+  (impl.)), and the app role names `MenuManager` and `Admin`;
+- the app's **package name** and the **signing-certificate fingerprint** that uploaded APKs must have;
+- the trusted TV intermediate(s): two during a replacement (§9.1);
+- the paths of the images and secrets folders.
+
+### 3.8 Backups and retention
+- **Backup** = `pg_dump` + copies of the images and secrets folders.
+- Backups contain the **TV intermediate key**, so they must be **encrypted and access-restricted**.
+- The **offline keys** (root CA, server intermediate, app signing key) are backed up **separately and
+  offline**, never together with the server backups.
+- **Retention**: everything is kept forever: history log, thumbnails, old image versions (until the
+  owning entity is deleted; thumbnails even beyond that) and uploaded APKs (derived). No limits.
+
+### 3.9 Certificate journal
+- The server **appends** every **issued, replaced and revoked** TV certificate (fingerprint, TV id,
+  date) to an **append-only file** in the secrets folder.
+- On start-up it **replays the journal** over the database: it re-revokes what was revoked and accepts
+  renewals the database doesn't know (and, derived, re-applies certificate replacements).
+- Purpose: restoring an **older database backup** can't resurrect revoked certificates or lock out TVs
+  that renewed since.
+- **Limit**: this only helps when the database is restored but the secrets folder survives. If both are
+  restored from the same backup, the journal is as old as the database.
+- TVs whose records are missing after a restore get the answer **"unknown"** and re-register (§9.13).
+
+---
+
+## 4. Users, roles & GUI security
+
+### 4.1 Accounts and roles
+- Sign-in with **Microsoft organizational accounts** (Microsoft Entra ID), **single tenant**: the
+  user's own organization only. No local accounts or passwords.
+- **Two roles**, each granted through its **own Entra group** (managed in Microsoft, not in the app):
+  **Menu manager** and **Admin**.
+- The two groups are mapped to Entra **app roles** `MenuManager` and `Admin`. The server reads the
+  token's `roles` claim.
+- A user in both groups gets Admin rights. A user in neither group sees the **Not authorized** page.
+- Both roles see **all franchises**, including archived entities.
+- The user recorded in history entries and in created/updated fields is the **Entra identity**: object
+  ID plus display name at the time.
+
+### 4.2 Permissions
+| Action | Menu manager | Admin |
+|---|---|---|
+| View everything, including archived entities | ✓ | ✓ |
+| Franchises & stores: create, edit | ✓ | ✓ |
+| Image-slots: create, edit | ✓ | ✓ |
+| Images: upload, replace, remove (optional sizes), rollback | ✓ | ✓ |
+| Placeholder: upload, replace, remove (sizes or whole set), rollback | ✓ | ✓ |
+| Pending TVs: register (sign the certificate) | ✓ | ✓ |
+| TVs: edit store, rotation, name, description | ✓ | ✓ |
+| Assign / unassign a slot on a TV | ✓ | ✓ |
+| Move a store (→ franchise), slot (→ franchise) or TV (→ store) | ✓ | ✓ |
+| Archive / un-archive anything (franchises, stores, TVs, slots) | ✓ | ✓ |
+| Pending TVs: dismiss (reject) | ✓ | ✓ |
+| TVs: replace certificate (approve a re-key request) | ✓ | ✓ |
+| App updates: upload APK | — | ✓ |
+| Dismissed TVs: un-dismiss | — | ✓ |
+| TVs: revoke certificate | — | ✓ |
+| Delete anything (franchises, stores, TVs, slots) | — | ✓ |
+
+- **Revoke** applies to active TVs. An archived TV is frozen; an Admin deleting it revokes it
+  (derived from §6.2 and §6.4).
+
+### 4.3 Sign-in and sessions
+- **Flow**: the **Go server** runs the OpenID Connect authorization code flow with Entra.
+- Entra tokens (JWT ID and access tokens, refresh token) are **kept server-side**. The browser only
+  gets a **secure, HTTP-only, SameSite session cookie**.
+- **Session length: 7 days**, with **no inactivity sign-out**.
+- **Sessions are stored in the database**, so a server restart signs no one out. Entra **refresh tokens
+  are stored encrypted**, with the key in the secrets folder.
+- **Role re-check on each token refresh** (about hourly): the role is updated if it changed; the
+  session ends if the user is in neither group any more.
+- Tenant policies (e.g. Conditional Access) may still force earlier re-authentication.
+- After sign-in the user lands on the Dashboard, or on the page they originally requested.
+- Sign-ins, sign-outs and access denials are **not** written to the history log.
+
+### 4.4 Protection of the admin API
+- **Authorization is enforced by the server** on every admin API call (role checks). Hiding a button in
+  the GUI is never the protection.
+- **CSRF**: the session cookie is SameSite, and every state-changing admin API call must carry a **CSRF
+  token** known only to our GUI page. (The TV API uses client certificates and no cookies, so it needs
+  no CSRF protection.)
+- **Security headers**: a Content-Security-Policy; the GUI may not be embedded in frames on other sites
+  (clickjacking).
+- **HSTS** (§3.4) and **optimistic locking** (§12.1).
+
+---
+
+## 5. Domain model
+
+The logical model. The physical schema is an implementation decision (§15).
+
+### 5.1 Rules for all entities
+- **All entity IDs are UUIDs**, never reused. History snapshot references depend on this.
+- Franchise, store, image-slot and TV each have a **`name`** (required) and an optional
+  **`description`**.
+- **Names are unique**, compared case-insensitively, within their scope:
+
+  | Entity | Unique within | Counted for uniqueness | Not counted |
+  |---|---|---|---|
+  | Franchise | all franchises | active, archived | — |
+  | Store | its franchise | active, archived | — |
+  | Image-slot | its franchise | active, archived | — |
+  | TV | its store | active, archived | revoked, expired |
+
+- Uniqueness is checked on create, rename, move, registration, and un-archive with a new parent. On a
+  clash, the **Move** and **Un-archive** dialogs let the user change the name in the same step (logged
+  as `renamed`).
+- Every entity carries a **revision number** for optimistic locking (§12.1).
+
+### 5.2 Franchise
+| Field | Notes |
+|---|---|
+| id | UUID |
+| name, description | name unique across all franchises |
+| status | active \| archived |
+| revision | optimistic locking |
+
+Owns its stores, its image-slots and up to two placeholder sets (landscape, portrait).
+
+### 5.3 Store
+| Field | Notes |
+|---|---|
+| id | UUID |
+| name, description | name unique within its franchise. **No** address, contact or store number. |
+| franchise | exactly one |
+| status | active \| archived |
+| revision | optimistic locking |
+
+### 5.4 Image-slot
+| Attribute | Notes |
+|---|---|
+| id | UUID |
+| franchise | owner; the slot is shared across all stores of the franchise |
+| name | e.g. "Burgers board"; unique within the franchise |
+| description | optional |
+| orientation | landscape \| portrait. **Locked at creation**, can never be changed. |
+| status | active \| archived |
+| version | the current entry of its version register; bumped on every image change (upload, replace, remove, rollback) |
+| created / updated | timestamp + user |
+| revision | optimistic locking |
+
+- Holds images in **its own orientation only**, one per size: **1080p required** (from creation on),
+  768p and 720p optional (§7.1).
+- No scheduling: one fixed set of images, changed by hand.
+
+### 5.5 Version register (slots and placeholder sets)
+- One register per slot and one per placeholder set. **Separate from the history log.**
+- Every upload, replace, remove or rollback creates a **version**: the file for each size present
+  (a whole-set snapshot), date, user.
+- The slot's `version` (or the set's current version) points to the current entry.
+- **Rollback** to any earlier version creates a new version with that version's set of files.
+- Old files are kept so versions can reference them: a slot's until the slot is deleted; a placeholder
+  set's until the franchise is deleted (also after the set is removed).
+- Removing a whole placeholder set creates an **empty-set version** (§7.4).
+
+### 5.6 Placeholder set
+- At most one **landscape** and one **portrait** set per franchise; both optional.
+- Treated like an image-slot of that orientation: same sizes, same version register, same rollback and
+  warnings, same serving rules. No name, description or status of its own (derived); it is frozen while
+  its franchise is archived.
+- Exists only with a **1080p** image; 768p and 720p are optional.
+
+### 5.7 TV record
+| Field | Notes |
+|---|---|
+| id | UUID |
+| name | required; unique within the store (case-insensitive; revoked and expired TVs don't count) |
+| description | optional |
+| store | required. Cleared **only** on revoked records whose store was deleted; the GUI then shows "Store: *deleted*". |
+| franchise | not stored: the store's franchise |
+| rotation | 0° / 90° / 180° / 270°; set by a manager or admin |
+| slot | optional; when it can be set and when it is cleared: §6.6 |
+| status | active \| archived \| revoked \| expired |
+| resolution | panel resolution reported by the TV at registration; refreshed on re-key; read-only |
+| Android ID | from the registration request |
+| device model | from the registration request; refreshed on re-key |
+| app version | reported by the TV with every request |
+| permissions | reported by the TV: "Display over other apps" (auto-start) yes/no; "Install unknown apps" yes/no |
+| connection | online / offline, last seen |
+| menu visible / hidden | reported by the TV, with the time of the last change (for "hidden > 30 minutes") |
+| current certificate | fingerprint, cert code, expiry date |
+| pending renewal | at most one: signed but not used yet; identified by fingerprint |
+| latest expiry ever issued | (derived) needed to delete a revoked record at the right time |
+| registration | date, user, request code |
+| waiting re-key request | if any (§9.7) |
+| revision | optimistic locking |
+
+- There is **no "slot archived" field**: the GUI derives it from the assigned slot's status.
+
+### 5.8 Registration request (pending or re-key)
+| Field | Notes |
+|---|---|
+| request ID | returned to the TV; identifies its SSE stream |
+| code | prefix of the public-key fingerprint |
+| public key / certificate request | signed on approval |
+| Android ID, device model, Android version, panel resolution | self-reported by the TV |
+| network address | where the request came from |
+| first seen, last contact | contact = a request or an open stream; drives the 7-day expiry |
+| outcome | open / approved / dismissed / expired / replaced (derived) |
+
+- **Kind**: a **re-key request** if its Android ID belongs to an **active or archived** TV, otherwise a
+  **pending request**. If the old record is revoked or deleted meanwhile, the request becomes a pending
+  request (→ O2 for expired records).
+
+### 5.9 Dismissed device
+Android ID (identifies the device), device model (for display), code, date, dismissed by.
+
+### 5.10 App release (APK)
+Version (Android version code decides "higher", derived), version name, upload date, uploaded by, file
+(≤ 200 MB). The App updates page shows how many TVs run each version.
+
+### 5.11 Session
+Session ID (the cookie), Entra object ID and display name, current role, expiry (7 days), encrypted
+refresh token, CSRF token, time of the last role check (derived).
+
+### 5.12 History entry
+See §8.3.
+
+### 5.13 Status overview
+| Entity | Statuses | Transitions |
+|---|---|---|
+| Franchise, store, slot | active, archived | created → active ⇄ archived → deleted (Admin) |
+| TV | active, archived, revoked, expired | registered → active ⇄ archived. Active → revoked (Admin revokes). Archived → revoked (Admin deletes it, or its store or franchise is deleted). Active or archived → expired (certificate expiry passes). Revoked → deleted automatically when the latest certificate issued to it expires. Expired → deleted (Admin, or together with its store). |
+| Registration request | open, approved, dismissed, expired, replaced | §9.5–§9.9 |
+| Dismissed device | dismissed | → un-dismissed (Admin) |
+
+---
+
+## 6. Lifecycle rules: archive, delete, move, assign
+
+### 6.1 Archiving
+- Any franchise, store, slot or TV can be archived and un-archived by managers and admins.
+- **Archived entities are ineligible for any new assignment**: an archived slot can't be assigned to a
+  TV; an archived store can't receive TVs (registration or move); an archived franchise can't receive
+  stores or slots (create or move).
+- **Cascade**:
+  - Archiving a **store** also archives all its (active) **TVs**.
+  - Archiving a **franchise** does **not** cascade. If it has active stores, slots or TVs, the GUI
+    **warns but does not block**. Its children stay active and keep working; they are listed under
+    Dashboard → Needs attention.
+  - Archiving a **slot** that is assigned to TVs is allowed. The TVs **keep the assignment** and show the
+    placeholder ("Menu archived"; GUI: "Slot archived").
+  - Archiving a **TV** does **not** revoke its certificate: it still connects, receives events and
+    renews its certificate normally. It is not served menu images, but can get its franchise's
+    placeholder. It shows "Display inactive".
+- Archiving a **franchise** has no effect on its TVs.
+
+### 6.2 Archived entities are frozen
+- Only **Un-archive** and (Admins) **Delete** are available. No edits, moves, image uploads, rotation or
+  slot changes.
+- This includes an archived franchise's **placeholder sets**: its still-active TVs keep showing them; the
+  franchise must be un-archived to change them.
+- **Only exception**: **Replace certificate** (approving a re-key request) on an archived TV. It is
+  maintenance, not an edit; the TV stays archived.
+- Cascaded effects of actions on *other* entities still apply to frozen ones (derived): e.g. moving a
+  store unassigns the slots of its archived TVs too, and deleting a slot clears it from archived TVs.
+
+### 6.3 Un-archiving
+- Allowed for all entities. It **never cascades** (un-archiving a store doesn't un-archive its TVs).
+- Revoked and expired TVs can't be un-archived: they are final states, not archived ones.
+- **Under an archived parent**, the user must pick an **active parent** in the same dialog:
+  - a TV whose store is archived → an active store;
+  - a store or slot whose franchise is archived → an active franchise.
+
+  The usual move rules apply (slots get unassigned). Logged as `unarchived` + `moved`. If the name
+  clashes in the new parent, the same dialog lets the user change it (logged as `renamed`).
+- An un-archived TV whose slot was deleted in the meantime shows "No menu assigned".
+
+### 6.4 Deletion
+- **Admin only.** **Two-stage**: only archived entities can be deleted.
+  - Exception: **expired TVs** can be deleted directly (they can't be archived).
+  - **Revoked TVs** have no Delete button: they are deleted **automatically** once the latest
+    certificate issued to them has expired.
+- **Blocking**: deletion is blocked until **all dependants are archived**. Revoked and expired TVs never
+  block. The Delete button is disabled, with a tooltip saying what blocks it.
+
+  | Deleting | Blocked by |
+  |---|---|
+  | Franchise | any active store or slot of it, or active TV in its stores |
+  | Store | any active TV in it |
+  | Slot | any **active** TV still assigned to it (the tooltip names them). A TV stops blocking when it is **archived**, **assigned another active slot**, or **unassigned**. Expired TVs don't block; revoked TVs already have no slot. |
+  | TV | nothing, once archived (or expired) |
+
+- **Cascades** (when nothing blocks):
+  - **Franchise** → deletes its stores (and their TVs, as below), its slots (with their version
+    registers and files) and its placeholder sets (with their files).
+  - **Store** → its TVs:
+    - **archived** TVs are **revoked**, and kept as **standalone revocation records** (outside the
+      deleted hierarchy) until the latest certificate issued to them has expired, then deleted
+      automatically. Their **store reference is cleared** (the GUI shows "Store: *deleted*"); the TV's
+      History tab still shows the old store and franchise names through the history snapshots;
+    - **already revoked** TVs: store reference cleared, kept the same way;
+    - **expired** TVs are deleted together with the store.
+  - **Slot** → deletes its version register and all its image files. The slot is **cleared from the
+    archived and expired TVs** still pointing at it (each logged as `slot_unassigned`, caused by the
+    `deleted` entry). History thumbnails are **not** deleted.
+  - **TV (archived)** → its certificate is **revoked immediately**; the record is shown as **"revoked,
+    scheduled for deletion"** and removed automatically when the latest certificate issued to it
+    expires (→ O5 for how this is logged).
+  - **TV (expired)** → deleted immediately.
+- History entries of deleted entities stay, with their snapshots (§8).
+
+### 6.5 Moves
+| Move | Target must be | Side effects |
+|---|---|---|
+| Store → another franchise | an active franchise | **Unassigns the slots of all its TVs.** Its TVs get new display info (franchise name) and a new placeholder set. The GUI warns before moving. |
+| Slot → another franchise | an active franchise | **Unassigned from all TVs** it was assigned to. |
+| TV → another store (the TV's **store** field) | an active store | **Unassigns its slot** by default (the TV shows "No menu assigned"). The dialog may offer picking a new slot right away. |
+
+- Archived entities can't be moved (frozen), except through un-archiving under an archived parent
+  (§6.3).
+- Name clash in the target → the Move dialog lets the user change the name (logged as `renamed`).
+- Logged as `moved` (old parent → new parent), plus one `slot_unassigned` per affected TV, caused by
+  the `moved` entry.
+
+### 6.6 Slot assignment
+**Conditions** for assigning a slot to a TV (at registration or later):
+- the slot is **active**;
+- the slot belongs to the **TV's franchise**;
+- the slot's orientation **matches the TV's rotation**: landscape ↔ 0° / 180°, portrait ↔ 90° / 270°;
+- the TV is **active** (archived TVs are frozen; revoked and expired TVs can't get slots).
+
+The slot is **optional at registration**, and a manager or admin can **unassign** it at any time. The
+slot picker offers only active slots of the TV's franchise matching its orientation.
+
+**Everything that clears a TV's slot:**
+
+| Trigger | Logged as |
+|---|---|
+| Manual **Unassign** | `slot_unassigned` |
+| TV moved to another store (incl. un-archive into another store) | `slot_unassigned`, caused by the TV's `moved` (derived link) |
+| TV rotation changed **across** orientations (0°/180° ↔ 90°/270°) | `slot_unassigned`, caused by `rotation_changed` (derived link) |
+| Store moved to another franchise (incl. un-archive into another franchise) | one `slot_unassigned` per TV, caused by the store's `moved` |
+| Slot moved to another franchise (incl. un-archive into another franchise) | one `slot_unassigned` per TV, caused by the slot's `moved` |
+| Slot deleted | one `slot_unassigned` per archived / expired TV, caused by the slot's `deleted` |
+| TV revoked (by an Admin, by deleting the TV, or by deleting its store or franchise) | `slot_unassigned`, caused by `revoked` |
+
+**Not** clearing the slot:
+- archiving the **slot** (the TV keeps it: "Slot archived" / "Menu archived");
+- archiving the **TV**, its store or its franchise;
+- changing rotation **within** an orientation (0° ↔ 180°, 90° ↔ 270°): the TV re-renders its cached
+  image, no new download;
+- certificate expiry (derived: an expired TV keeps its slot reference until the slot is deleted).
+
+**GUI slot-state labels** (the TV shows neutral texts instead, §11.7):
+- **"No slot assigned"**: registered without a slot, unassigned by hand, or unassigned automatically
+  (store change, orientation change, store or slot moved to another franchise).
+- **"Slot archived"**: the assigned slot was archived without being unassigned first.
+
+### 6.7 Operation reference
+One row per operation: who may do it, what it requires, what it logs, and which SSE events go to TVs.
+In the history column, "→" means "plus, caused by it". TVs that are offline catch up through their
+re-check when they reconnect (§10.3).
+
+**Franchise**
+| Operation | Who | Requires | History | Events to TVs |
+|---|---|---|---|---|
+| Create | M/A | unique name | `created` | — |
+| Rename | M/A | active; unique name | `renamed` | display info changed → all TVs in its stores |
+| Edit description | M/A | active | `description_changed` | — |
+| Archive | M/A | active; warns if it has active stores, slots or TVs | `archived` | — |
+| Un-archive | M/A | archived | `unarchived` | — |
+| Delete | Admin | archived; all stores, slots and TVs archived (revoked / expired TVs don't block) | `deleted` → each store and slot `deleted`; TVs as in "Store → Delete" | certificate revoked → TVs revoked by it |
+
+**Store**
+| Operation | Who | Requires | History | Events to TVs |
+|---|---|---|---|---|
+| Create | M/A | active franchise; unique name in it | `created` | — |
+| Rename | M/A | active; unique name | `renamed` | display info changed → its TVs |
+| Edit description | M/A | active | `description_changed` | — |
+| Move to another franchise | M/A | active; active target; unique name there (or rename in the dialog) | `moved` (+ `renamed`) → `slot_unassigned` per TV that had a slot | display info changed and placeholder changed → its TVs; assignment changed → TVs that had a slot |
+| Archive | M/A | active | `archived` → `archived` per active TV | TV archived → those TVs |
+| Un-archive | M/A | archived; if its franchise is archived, pick an active one (= move) | `unarchived` (+ `moved`, `renamed`, `slot_unassigned` as for a move) | as for a move, if it moved |
+| Delete | Admin | archived; all its TVs archived (revoked / expired don't block) | `deleted` → archived TVs `revoked` (→ `slot_unassigned`); expired TVs `deleted` | certificate revoked → the newly revoked TVs |
+
+**Image-slot**
+| Operation | Who | Requires | History | Events to TVs |
+|---|---|---|---|---|
+| Create | M/A | active franchise; unique name; orientation; valid 1080p image | `created` (→ O4) | — |
+| Rename / edit description | M/A | active | `renamed` / `description_changed` | — (TVs don't show slot names) |
+| Upload a missing optional size | M/A | active; valid image | `image_uploaded` | image changed → assigned TVs |
+| Replace a size | M/A | active; valid image | `image_replaced` | image changed → assigned TVs |
+| Remove an optional size (768p / 720p) | M/A | active; warning if TVs use that size | `image_removed` | image changed → assigned TVs |
+| Roll back to a version | M/A | active; warning if that version lacks a size TVs use | `image_rolled_back` | image changed → assigned TVs |
+| Move to another franchise | M/A | active; active target; unique name there (or rename) | `moved` (+ `renamed`) → `slot_unassigned` per TV | assignment changed → those TVs |
+| Archive | M/A | active | `archived` | slot archived → assigned TVs |
+| Un-archive | M/A | archived; if its franchise is archived, pick an active one (= move) | `unarchived` (+ move entries) | slot un-archived → assigned TVs (or the move's events) |
+| Delete | Admin | archived; no active TV assigned | `deleted` → `slot_unassigned` per archived / expired TV still assigned | assignment changed → those TVs (derived) |
+
+**Placeholder set** (franchise must be active)
+| Operation | Who | History | Events to TVs |
+|---|---|---|---|
+| Upload 1080p (creates the set) | M/A | `image_uploaded` | placeholder changed → the franchise's TVs of that orientation |
+| Upload / replace / remove an optional size | M/A | `image_uploaded` / `image_replaced` / `image_removed` | same |
+| Replace 1080p | M/A | `image_replaced` | same |
+| Remove the whole set (creates an empty-set version) | M/A | `placeholder_set_removed` | same |
+| Roll back (also restores a removed set) | M/A | `image_rolled_back` | same |
+
+**TV**
+| Operation | Who | Requires | History | Events to the TV |
+|---|---|---|---|---|
+| Register (from a pending request) | M/A | open pending request; code checked on the TV; active store; unique name; optional valid slot | `registered` (→ `slot_assigned` if a slot was set) | "approved" + certificate on its request stream |
+| Rename | M/A | active; unique name | `renamed` | display info changed |
+| Edit description | M/A | active | `description_changed` | — |
+| Change store (move) | M/A | active; active target store; unique name there (or rename) | `moved` (+ `renamed`) → `slot_unassigned` if it had a slot; `slot_assigned` if a new slot was picked in the same dialog | display info changed; assignment changed; placeholder changed if the franchise changed |
+| Change rotation, same orientation | M/A | active | `rotation_changed` | display info changed (re-render, no download) |
+| Change rotation, other orientation | M/A | active | `rotation_changed` → `slot_unassigned` if it had a slot | display info changed; assignment changed; placeholder changed |
+| Assign / change slot | M/A | active; valid slot (§6.6) | `slot_assigned` (old slot or none → new slot) | assignment changed |
+| Unassign slot | M/A | active; has a slot | `slot_unassigned` | assignment changed |
+| Archive | M/A | active | `archived` | TV archived |
+| Un-archive | M/A | archived; if its store is archived, pick an active one (= move) | `unarchived` (+ move entries) | TV un-archived (+ the move's events) |
+| Replace certificate (re-key) | M/A | waiting re-key request; code checked; TV **not online**; also allowed when archived | `certificate_replaced` (old cert code → new cert code) | "approved" + certificate on the request stream; connections using the old certificate are closed |
+| Revoke | Admin | active | `revoked` → `slot_unassigned` if it had a slot | certificate revoked; connection closed |
+| Delete (archived TV) | Admin | archived | `revoked` → `slot_unassigned`; later `deleted` by System (derived, → O5) | certificate revoked; connection closed |
+| Delete (expired TV) | Admin | expired | `deleted` | — |
+
+**Registration requests, devices and app**
+| Operation | Who | Requires | History | Effect on the TV |
+|---|---|---|---|---|
+| Dismiss | M/A | open **pending** request (re-key requests can't be dismissed) | `dismissed` | "dismissed" on its request stream |
+| Un-dismiss | Admin | dismissed device | `undismissed` | none; the TV retries on its next app start |
+| Upload APK | Admin | our package name; our signing key; higher version; ≤ 200 MB | `app_uploaded` (previous → new version) | app update available → all connected TVs |
+
+**Automatic (System user)**
+| Trigger | Effect | History |
+|---|---|---|
+| A TV with an active certificate asks for renewal | sign it; keep it as the pending renewal | `certificate_renewed` (old expiry → new expiry) |
+| A TV's certificate expiry date passes | TV → **expired**; open connections closed | `certificate_expired` |
+| The latest certificate issued to a revoked TV expires | record deleted | `deleted` |
+| A pending or re-key request has had no contact for 7 days | request expired | `request_expired` |
+
+---
+
+## 7. Images: slots, placeholders, serving
+
+### 7.1 Sizes
+| Size | Landscape | Portrait | Required |
+|---|---|---|---|
+| 1080p | 1920×1080 | 1080×1920 | yes |
+| 768p | 1366×768 | 768×1366 | optional |
+| 720p | 1280×720 | 720×1280 | optional |
+
+- A slot or placeholder set holds **one image per size**, in **its own orientation only**.
+- No TV exceeds 1080p; larger panels (e.g. 4K) get 1080p and scale it up themselves.
+
+### 7.2 Upload validation (slot and placeholder images)
+- Formats: **JPEG and PNG only**.
+- Dimensions must **exactly** match one of the sizes above, in the target's orientation (derived: and
+  the size of the card it is uploaded to). Anything else is rejected.
+- Maximum file size **20 MB** (APK uploads: 200 MB, §11.12).
+- Dimensions are read from the **file header before decoding**, so a crafted file can't exhaust memory.
+  They are checked on the **stored pixels**.
+- Also rejected:
+  - JPEGs with a non-default **EXIF rotation**;
+  - **CMYK** JPEGs (often not decodable on Android);
+  - **animated** PNGs.
+- The GUI's image cards accept drag & drop; invalid files are rejected by these rules.
+
+### 7.3 Slot images
+- A slot is **created with its 1080p image** (a slot never exists without it). 768p and 720p can be
+  added later.
+- **Upload / Replace** for every size; **Remove** only for the optional 768p and 720p. The 1080p image
+  can be replaced but never removed.
+- **Versions are whole-set snapshots**: every upload, replace or remove creates a new version of the
+  full set of sizes; **rollback** restores a whole set and creates a new version.
+- Every change bumps the slot's `version`, writes a history entry with a thumbnail, and sends **image
+  changed** to the assigned TVs.
+- Removing an optional size makes the TVs that used it fall back to the next larger size.
+- **Warnings** (in the list and on the detail page):
+  - **Fallback warning**: the slot is assigned to TVs whose size class has no exact-size image (they get
+    a larger one and downscale it). Not shown for 4K TVs (they are in the 1080p class).
+  - **Rollback warning**: rolling back to a version that **lacks a size currently used by a TV**.
+  - **Remove warning**: removing a size **currently used by a TV**. Those TVs would fall back to a
+    larger size.
+  - (derived) "TVs" here means the assigned active TVs; archived TVs aren't served menu images.
+- Archived slots are frozen: no image changes.
+
+### 7.4 Placeholder sets
+- **Entirely optional.** Each franchise can have up to **two sets**: one **landscape**, one
+  **portrait**, each treated like an image-slot of that orientation.
+- Within a set: **1080p required** (the set exists only with it); 768p and 720p optional and removable
+  individually.
+- A set can be **removed entirely**: the TVs of that orientation fall back to the text screen. This
+  creates an **empty-set version** in the set's register. The Placeholder tab keeps showing a removed
+  set's **Versions** with **Rollback**, so the set can be restored.
+- Each set has its own **version register** (whole-set snapshots) with **rollback**, and the same
+  fallback, rollback and remove warnings as slots.
+- Uploaded and managed by managers and admins on the franchise's **Placeholder** tab: one row of size
+  cards per orientation.
+- Frozen while the franchise is archived; its active TVs keep showing it.
+- Served with the same selection rules as slot images (§7.5); rotated by the TV.
+- Cached on the TV and pushed via SSE like the menu image (§10).
+- Old files of a set are kept until the **franchise** is deleted, also after the set is removed, so its
+  versions can still be rolled back.
+- **When a TV shows its placeholder**:
+  - it has **no slot assigned**;
+  - its **slot is archived**;
+  - the **TV itself is archived**;
+  - its menu image **hasn't been downloaded yet**.
+- If the franchise has **no set for the TV's orientation**, the TV shows the **text fallback** instead
+  (§11.7).
+
+### 7.5 Size class and serving
+- The TV reports its **panel resolution at registration** (refreshed by a re-key, not by renewals); the
+  server stores it on the TV record.
+- **Size class**, by the panel's **shorter side**, regardless of orientation:
+  - ≤ 720 → **720p**;
+  - ≤ 768 → **768p**;
+  - anything larger → **1080p**.
+- The server serves the **smallest available size ≥ the TV's class** from the current version of the
+  TV's slot (720p → 768p → 1080p). 1080p always exists, so there is always an answer.
+- Examples:
+
+  | Panel | Class | Slot has | Served | Fallback warning |
+  |---|---|---|---|---|
+  | 1920×1080 | 1080p | any | 1080p | no |
+  | 3840×2160 (4K) | 1080p | any | 1080p (TV scales up) | no |
+  | 1366×768 | 768p | 1080p, 768p | 768p | no |
+  | 1366×768 | 768p | 1080p only | 1080p | yes |
+  | 1280×720 | 720p | 1080p, 768p | 768p | yes |
+  | 1024×768 | 768p | 1080p, 768p | 768p (TV adds black bars) | no |
+  | 1280×800 | 1080p | any | 1080p (TV downscales, black bars) | no |
+
+- Placeholders use the same rule, from the set of the TV's orientation.
+- The server serves images **upright, as uploaded**, labelled with their version. There is no
+  server-side rotation or resizing.
+- The **TV rotates** the image to its rotation (0/90/180/270, received from the server), **scales** it
+  to the screen and shows it full-screen. Panels that aren't exactly 16:9 get **black bars**: the image
+  is never cropped or stretched.
+- A rotation change within the same orientation (0° ↔ 180°, 90° ↔ 270°) needs **no new download**: the
+  TV re-renders the cached image.
+
+### 7.6 Thumbnails
+- History entries for image changes carry a **thumbnail** of the **new** image (for `image_removed`: of
+  the removed image), about **320 px on the long side**, generated by the server from the changed size.
+  The entry records which size (→ O3 for rollbacks).
+- Thumbnails are stored **separately** from slot images and are **never deleted**, not even with the
+  slot, so the history keeps a visual trace after the slot and its version register are gone.
+- The GUI shows thumbnails in many places: slot list preview, Versions tab (per size), TV serving info,
+  slot picker, history entries (→ O7 for where these come from).
+- Making thumbnails is the server's only image processing.
+
+### 7.7 File lifetime
+| Files | Deleted when |
+|---|---|
+| Slot images (all versions) | the slot is deleted (also by its franchise's deletion) |
+| Placeholder images (all versions) | the franchise is deleted (not when a set is removed) |
+| History thumbnails | never |
+| Uploaded APKs | never (derived from "everything is kept forever") |
+
+---
+
+## 8. History log
+
+### 8.1 Scope
+- **Separate from the image version register.**
+- Records changes to **franchises, stores, TVs and slots**; **image changes** of slots and
+  placeholders; **pending requests and dismissed devices**; **certificate events** (registration,
+  renewal, replacement, revocation, expiry); and **app uploads**.
+- **Not** logged: sign-ins, sign-outs and access denials. Also not logged (derived): the creation of
+  registration requests, and what TVs report (connection, menu visible / hidden, app version,
+  permissions).
+
+### 8.2 Actions
+| Action | Applies to | Old → new |
+|---|---|---|
+| `created` | franchise, store, slot (TVs use `registered`; placeholder sets start with `image_uploaded`) | — |
+| `archived` / `unarchived` / `deleted` | all | — |
+| `renamed` | all | old name → new name |
+| `description_changed` | all | old text → new text |
+| `moved` | store (→ another franchise), TV (→ another store), slot (→ another franchise) | old parent → new parent |
+| `slot_assigned` | TV | old slot (or none) → new slot |
+| `slot_unassigned` | TV | old slot → none |
+| `rotation_changed` | TV | e.g. 0° → 90° |
+| `registered` | TV. References the request code; name, store and rotation are part of this entry. A slot set at registration is logged as `slot_assigned`, caused by `registered`. | — |
+| `revoked` | TV, by an Admin; also when caused by a deletion | — |
+| `certificate_expired` | TV; by the System when the expiry date passes | — |
+| `certificate_renewed` | TV; by the System on automatic renewal | old certificate expiry → new certificate expiry |
+| `certificate_replaced` | TV; re-key request approved by a manager or admin | old cert code → new cert code |
+| `app_uploaded` | app (APK), by an Admin | previous version → new version |
+| `dismissed` / `undismissed` | pending request / device | — |
+| `request_expired` | pending request (also re-key requests) | — |
+| `image_uploaded` | slot, placeholder | none → new version (size added) |
+| `image_replaced` | slot, placeholder | old version → new version |
+| `image_rolled_back` | slot, placeholder | current version → restored version |
+| `image_removed` | slot (optional sizes), placeholder | old version → new version (size removed; thumbnail of the removed image) |
+| `placeholder_set_removed` | placeholder | the removed set (orientation) |
+
+### 8.3 Entry fields
+| Field | Notes |
+|---|---|
+| id | entry id |
+| timestamp | UTC |
+| action | §8.2 |
+| entity_type / entity_id / entity_name | the subject (snapshot) |
+| franchise_id / franchise_name | owning franchise (snapshot); empty for franchise entries |
+| store_id / store_name | owning store (snapshot), for TV entries |
+| user_id / user_name | Entra object ID + display name at the time; the fixed **"System"** user for automatic actions (`certificate_expired`, `certificate_renewed`, `request_expired`, automatic deletion of revoked records) |
+| caused_by_entry_id | the triggering entry for cascades; empty for direct actions |
+| old_value / new_value | snapshots (id and/or text) |
+| image_size | image entries only: 1080p / 768p / 720p (plus the orientation for placeholders) |
+| thumbnail | image entries only: reference to the stored thumbnail (§7.6) |
+
+(impl.) An optional structured `details` field for action-specific data may replace some of these
+columns; the field list above stands until that is decided.
+
+### 8.4 Cascades
+- Cascaded effects are logged **one entry per affected entity**, linked to the triggering entry through
+  `caused_by_entry_id`.
+- Examples: store archived → each TV `archived`; store or slot moved → each TV `slot_unassigned`; TV
+  revoked → `slot_unassigned`; slot deleted → each archived / expired TV `slot_unassigned`; slot set at
+  registration → `slot_assigned` caused by `registered`.
+- (derived) All entries of one operation are written in the same transaction as the change itself.
+- The complete list of entries per operation: §6.7.
+
+### 8.5 Snapshot references
+- **No hard database links**: every reference stores **id + name snapshot**, so entries survive
+  deletion. History is one unified table for all entities (decision: §14).
+- At display time the GUI **resolves the ids**:
+  - **live entity** → link to its page + its **current** name; if it was renamed since, both are shown,
+    e.g. "Store 'Downtown #12' (now 'Uptown #12')";
+  - **deleted entity** → the snapshot name, marked *deleted*, without a link.
+- This applies to **every reference** in an entry: subject, franchise, store, user, old/new values.
+- (impl.) How ids are resolved (a LEFT JOIN per `entity_type`, or a second lookup query) and how current
+  user names are known.
+
+### 8.6 Viewing
+- A **History tab** on every entity's detail page. Franchise and store pages have an
+  **"include stores/TVs/slots"** toggle.
+- A **global History page** with filters: entity type, franchise, store, action, user, date range, and
+  a **name search** that finds deleted entities through their snapshots. It is the only place to see
+  the history of deleted entities.
+- **Recent activity** on the Dashboard: the last ~10 entries.
+
+---
+
+## 9. TV authentication & registration
+
+TVs authenticate with **client certificates** (mutual TLS). The server runs the CA that signs them.
+
+### 9.1 Private CA
+| Item | Key location | Lifetime | Signs / notes |
+|---|---|---|---|
+| **Root CA** | **offline** | ~20 years | Signs both intermediates. Its certificate is **built into the APK**; replacing it needs an app update. |
+| **Server intermediate** | **offline** | ~5 years | Signs only the server's TLS certificate. Marked **server-auth only**. |
+| **TV intermediate** | server (secrets folder) | ~5 years | Signs TV certificates (registration, renewal, re-key). Marked **client-auth only**. Replace it **≥ 180 days** before it expires. |
+| **Server TLS certificate** | server (secrets folder) | **2 years** | Renewed **manually** with the offline server intermediate. The server loads the new one from the secrets folder **without a restart**; TVs pick it up on their next connection. |
+| **TV certificates** | TV | **180 days** | §9.10 |
+
+- TV ↔ server TLS uses **only this private CA**; the TV app trusts nothing else. The server presents its
+  **full chain**: server certificate → server intermediate → root.
+- Both intermediates have **pathLen=0**: they can't create further CAs.
+- **Replacing the TV intermediate**: during the overlap the server **trusts both**; the old one is
+  dropped once the last certificate it issued has expired (≤ 180 days).
+- **Replacing the server intermediate** needs **no app update**, because the TV checks the
+  intermediate's role, not its key (§9.3).
+- **A leaked TV intermediate** can't impersonate the server: the TV's role check rejects it. Fix it on
+  the server: replace the TV intermediate; the TVs re-register.
+- Expiry warnings appear under Dashboard → Needs attention (§12.3).
+
+### 9.2 TLS on the TV listener
+- Connections **without** a client certificate are accepted **only** for the **registration endpoint**
+  (pending and re-key requests and their SSE streams) and the **public time endpoint**. Every other TV
+  endpoint requires a valid client certificate that is on record.
+- Checks, in order:
+  1. **TLS handshake**: accepts any client certificate **signed by a trusted TV intermediate** and **not
+     expired**. Expired certificates are rejected here.
+  2. **Record check**: the certificate must be the TV's **current** certificate or its **pending
+     renewal**, matched by **fingerprint**. A valid CA signature and expiry date alone are not enough.
+  3. Anything else gets an **explicit answer**: **"revoked"** (its record is revoked) or **"unknown"**
+     (no record, e.g. after a database restore). The server **never** answers "expired".
+- Why explicit answers: a handshake failure looks like a network error to the TV, which would then just
+  keep retrying.
+- The server **closes open connections** whose certificate has **expired**, been **revoked**, or been
+  **replaced** by a re-key; an open TLS session would otherwise outlive these events.
+- **Limits per network address**: the registration endpoint accepts **20 requests per minute**; at most
+  **20 open pending streams**. The time endpoint is not counted.
+
+### 9.3 How the TV checks the server
+- The chain must be valid up to the **built-in root** and be **exactly** root → intermediate → server
+  certificate.
+- That intermediate must be **marked as the server intermediate** (checked by role, not by a pinned
+  key).
+- Validity dates are checked against the TV's **last known server time** (§9.4), never its own clock
+  (→ **O1**: this can lock TVs out).
+- Hostname verification against the built-in TV hostname (derived).
+
+### 9.4 Server time
+- **Every server response** (including the registration endpoint, the time endpoint and SSE heartbeats)
+  carries the **server's current time**. It is trustworthy because the connection is authenticated
+  against our root.
+- The TV judges its **own certificate's dates against server time**, never against its own clock,
+  which may be wrong after a power cut or when network time is blocked.
+- **Fresh server time only**: the TV judges expiry and renewal only when it has a fresh server time
+  (derived: one received on its current, working connection). Until then (e.g. starting up while the
+  server is unreachable) it just shows its cached content.
+- **Last known server time**: stored persistently on the TV; **only ever moves forward**. Before the
+  first contact it starts at the **APK's build date**. The TV checks the server certificate's validity
+  against it. (derived) It survives data wipes.
+- **Public time endpoint**: no client certificate needed; not counted in the registration rate limit.
+  When its main connection fails, the TV asks it for the time. If the server is reachable but the TV's
+  certificate has expired by that time, the TV re-registers. (An expired certificate is rejected in the
+  handshake, which would otherwise look like a network error.)
+- The server host's clock **must be synced via NTP**.
+- **Accepted risk**: if the server clock ever jumped far **ahead**, TVs would treat their certificates
+  as expired and re-register, and their last known server time would stay in the future (possibly
+  rejecting the real server certificate later; recovery = reinstalling the app). Considered unlikely
+  with NTP; there is no TV-side safeguard.
+
+### 9.5 Registration
+1. On first launch (or after a wipe), the TV generates a **key pair** and a **certificate request** and
+   persists both.
+2. It sends the request to the **registration endpoint**, together with its **Android ID**, device
+   model, Android version, **panel resolution** (and app version). The server returns a **request ID**.
+3. The TV opens an **SSE stream for that request ID** on the registration endpoint. While it waits, it
+   shows its **code** (a prefix of its public-key fingerprint; there is no certificate yet), with its
+   Android ID below in a smaller font.
+4. The request appears in the GUI under **Pending** with the same code, so the user can match request
+   and physical TV.
+5. A manager or admin checks the code on the TV's screen and **registers** it: name, description,
+   store, rotation and, optionally, a slot. The server **signs the certificate**.
+6. The server pushes **"approved"** with the signed certificate. The TV closes the stream, stores the
+   certificate, and from then on authenticates with it (main SSE connection, re-check, §10). A
+   successful registration also clears the TV's **revoked flag**.
+
+- The request stream follows the main connection's **heartbeat and reconnect** rules. An open stream
+  counts as **contact**.
+- Whenever the stream is (re)opened, the server **immediately sends the outcome** if the request was
+  already approved or dismissed, so a TV that was offline at that moment still gets it.
+- Anyone could open a stream for someone else's request ID. Harmless: the certificate is useless
+  without the TV's private key, and "dismissed" reveals nothing.
+- A **pending key pair, request and code are persisted** on the TV: after a reboot it resumes with the
+  same ones, so no duplicate pending entries appear.
+- (derived) If the server no longer knows the request ID (e.g. it expired), the TV sends its persisted
+  request again and gets a new request ID.
+
+### 9.6 Device identity: the Android ID
+- Each TV sends its **Android ID** (`Settings.Secure.ANDROID_ID`) with every registration request. It
+  survives reinstalls and app-data clears; only a factory reset changes it.
+- Since Android 8 it is **tied to the app's signing key**: **the APK signing key must never change**,
+  or every TV gets a new Android ID (§11.15).
+- The server **stores the Android ID and device model** for every registered TV, and for every
+  **dismissed** device (the Android ID identifies it; the model is for display).
+- Pending requests carry the **Android ID, device model, Android version, panel resolution** and the
+  **network address** they came from.
+- **Rules**:
+  1. At most **one active or archived TV** per Android ID.
+  2. **Revoked and expired** records may share an Android ID with anything.
+  3. At most **one open request** (pending or re-key) per Android ID. A new request with a **different
+     key** replaces the old one; one with the **same key** is the TV reconnecting to its request.
+
+### 9.7 Re-key requests
+A request whose Android ID belongs to an **active or archived** TV.
+- **When it happens**: a genuine TV only sends one after **losing its key pair** (app data cleared or
+  app reinstalled). A factory reset gives a new Android ID, so that device shows up as a new pending
+  device instead.
+- **Where it appears**: **not** under Pending, but on that **TV's detail page**: "A device with this
+  Android ID is requesting a new certificate — code ABCD". It is also listed under Dashboard → **Needs
+  attention** while it waits.
+- **Approval**: a manager or admin checks the code on the physical TV and clicks **Replace
+  certificate**:
+  - the server signs the new key; the old certificate is rejected from then on (open connections with
+    it are closed); any pending renewal is discarded;
+  - the **record stays the same**: name, store, rotation, slot, history;
+  - **device model and resolution are refreshed** from the request;
+  - logged as `certificate_replaced` (old cert code → new cert code).
+- **Disabled while the old TV is online**: a genuine re-key can't still be online with the old
+  certificate, so such a request must be forged or cloned.
+- **On the TV** it is **indistinguishable from a pending registration**: same request ID and SSE
+  stream; no flags, no message. The existing TV record isn't touched until approval.
+- **Expiry**: after **7 days** without contact (`request_expired`). It **can't be dismissed**.
+- **Archived TVs**: allowed too (maintenance, not an edit; the exception to "frozen"). The TV stays
+  archived.
+- **Old record gone**: if the old record is **revoked or deleted** meanwhile, the request **moves to the
+  Pending tab**; the TV's stream stays open (→ O2 for expired records).
+
+### 9.8 Dismissal
+- Managers and admins can **dismiss** (= reject) a **pending** request. Logged as `dismissed`.
+- Dismissal is **permanent per Android ID**: the server stores the dismissed device and refuses all
+  further requests from it until an **Admin un-dismisses** it (`undismissed`).
+- The TV is told **"dismissed"** and shows **"Registration rejected"** plus its code, and stops sending
+  requests. It **retries on the next app start**, and is refused again while still dismissed.
+- Refused requests from a dismissed device are **not listed as pending and not logged again**.
+
+### 9.9 Request expiry
+- Pending and re-key requests **expire after 7 days without contact** from the TV (`request_expired`,
+  System).
+
+### 9.10 Certificate lifetime and renewal
+- TV certificates are valid **180 days**.
+- **Renewal is due from day 90** (90 days before expiry). The **TV keeps track of it itself**, from its
+  certificate dates and **server time**. The server doesn't announce renewal.
+- When due, the TV **generates a new key pair** and sends a **renewal request** over its authenticated
+  connection.
+- The server **signs renewals automatically** if the TV authenticated with an **active** (valid,
+  unrevoked) certificate. Logged as `certificate_renewed` (System).
+- **Only certificates on record are accepted**: per TV the server keeps the **current** certificate and
+  at most **one pending renewal** (signed, not yet used), identified by fingerprint.
+- Once the TV **first connects with the new certificate**, it becomes current and the server **rejects
+  the old one** from then on.
+- **Lost replies**: if the TV never receives its renewed certificate, it simply asks again. The newly
+  signed certificate **replaces** the pending renewal; the earlier one is forgotten and rejected like an
+  unknown certificate. That is harmless, because its key was already replaced.
+  - (derived) The TV sends one renewal request at a time and only uses the certificate that matches the
+    key it generated last; otherwise it could present a forgotten certificate and get "unknown".
+- **Revocation and re-key discard any pending renewal.**
+- Archived TVs renew normally.
+- If renewal keeps failing, the Dashboard flags the TV when its certificate expires within 30 days
+  (§12.3).
+
+### 9.11 Certificate expiry
+- **Server side**: the TV record is marked **expired automatically** when its certificate's expiry date
+  passes, even if the TV never connects again (`certificate_expired`, System). Open connections are
+  closed. The record is **kept**, greyed out in the GUI. Expired is a **final state**, distinct from
+  archived: it can't be un-archived or renewed; it can **only be deleted** (Admin, or together with its
+  store).
+- **TV side**: the TV **decides itself** whether its certificate has expired, using fresh server time.
+  The server treats expired certificates as invalid (rejected in the handshake) and never sends an
+  "expired" reason.
+- If expired, the TV **clears all its data** (§11.9) and **registers automatically** like a fresh TV
+  (new key pair, new request, code on screen). There is no Register button in this case.
+- The device is **set up from scratch as a new TV** (store, rotation, slot); nothing is carried over from
+  its old record. (Its new request is a pending request: the old record is expired, §9.6 rule 2.)
+
+### 9.12 Revocation
+- An **Admin** can revoke an active TV's certificate. Deleting an archived TV, or the store or franchise
+  of archived TVs, revokes them too.
+- A revoked TV can no longer connect or renew. The server sends **"certificate revoked"** over SSE and
+  closes the connection; later connection attempts get the answer **"revoked"**.
+- The server's record is **kept, marked revoked** (greyed out in the GUI), so that the TV keeps getting
+  "revoked": it stops and shows a **Register** button. Without the record the certificate still wouldn't
+  become valid again (only certificates on record are accepted), but the TV would get "unknown" and
+  silently re-register into Pending.
+- Revocation **discards any pending renewal**. The record is kept until the **latest certificate ever
+  issued** to it has expired, then **deleted automatically** (`deleted`, System). Revoked records can't
+  be deleted by hand before that.
+- Revoked is a **final state**, distinct from archived: it can't be un-archived or renewed.
+- On revocation the TV's **slot reference is cleared** (`slot_unassigned`, caused by `revoked`).
+- If the device registers again, it is set up as a new TV.
+- TV-side behaviour: §11.9.
+
+### 9.13 The "unknown" answer
+- Given when the record check finds **no record** for a certificate, e.g. after restoring an older
+  database (the certificate journal limits this, §3.9).
+- The TV then behaves **like expired**: it clears all its data and **re-registers automatically**. It
+  reappears under Pending, or as a re-key request if a record with its Android ID still exists.
+- An attacker can't trigger this: only our authenticated server's answer causes it.
+
+### 9.14 Threat model
+- Registration requests are **self-reported**: Android ID, model, resolution and key can all be forged.
+  The defence is the **human code check** against the physical TV. There is no hardware key attestation.
+- A forged request approved by mistake would gain little: menu images and names, nothing on the admin
+  side.
+- A re-key request can't be approved while the old TV is online (sign of a clone or a forgery).
+- Nobody else can use a stolen pending stream: the certificate needs the TV's private key.
+- The registration endpoint is rate-limited, and pending streams are capped per network address.
+- The Android ID is shown only on the registration screen and in the GUI, never in the overlay that
+  customers see.
+- A leaked TV intermediate can't impersonate the server (§9.1).
+
+---
+
+## 10. TV ↔ server protocol
+
+### 10.1 Logical endpoints (TV listener)
+| Endpoint | Client certificate | Purpose |
+|---|---|---|
+| Registration request | none | Submit a key + certificate request with Android ID, device model, Android version, panel resolution. Returns a request ID, or "dismissed". |
+| Request stream (SSE) | none | Outcome of one request: "approved" (with the certificate) or "dismissed"; heartbeats. |
+| Time | none | The server time. Used when the main connection fails. |
+| Main stream (SSE) | required | Events (§10.2) and heartbeats. |
+| State (re-check) | required | §10.3 |
+| Menu image | required | The TV's current menu image, labelled with its version; refused if the TV is archived, has no slot, or its slot is archived. |
+| Placeholder image | required | The placeholder for the TV's orientation and size class, labelled with its version; never refused for slot reasons. |
+| Certificate renewal | required | New key / request → signed certificate (kept as the pending renewal). |
+| Reports | required | Menu visible / hidden; permissions (§10.7). |
+| APK | required | The latest app version (§11.12). |
+
+- All TV endpoints are **versioned**; the TV sends its **app version with every request**; every
+  response carries the **server time**.
+- Authenticated endpoints answer **"revoked"** or **"unknown"** when the record check fails (§9.2).
+- Paths, payloads, event names and error codes: (impl.).
+
+### 10.2 Main SSE stream
+Each registered TV (active or archived) keeps an SSE connection open, authenticated by its client
+certificate. Events are **notifications, not pointers to files**:
+
+| Event | Sent to a TV when |
+|---|---|
+| **image changed** | its slot's images changed: upload, replace, remove, rollback |
+| **assignment changed** | it got a different slot, or its slot was unassigned |
+| **display info changed** | its rotation, its name, its store's name or its franchise's name changed (TV renamed / rotated / moved to another store; store renamed / moved to another franchise; franchise renamed) |
+| **slot archived** | its slot was archived |
+| **slot un-archived** | its slot was un-archived |
+| **placeholder changed** | its franchise's set for its orientation was uploaded, replaced, removed (a size or the whole set) or rolled back; **or** its placeholder set changed: the TV or its store moved to another franchise, or its rotation changed across orientations |
+| **TV archived** / **TV un-archived** | the TV itself was archived / un-archived |
+| **certificate revoked** | its certificate was revoked; the server then closes the connection |
+| **app update available** | an Admin uploaded a newer APK |
+
+- A **heartbeat about every 30 s** carries the server time. If none arrives, the TV treats the
+  connection as dead and reconnects.
+- **No safety-net polling.**
+
+### 10.3 Re-check
+- On **every (re)connect** and **after every SSE notification**, the TV asks for its state:
+  - archived or not;
+  - slot state (assigned / none / slot archived) and slot version;
+  - placeholder version for its orientation (or none);
+  - display info;
+  - latest app version.
+- The server identifies the TV by its client certificate.
+- The TV compares this with what it has and downloads what changed. This also covers events missed while
+  disconnected.
+
+### 10.4 Downloads
+- **Menu image**: if the cached version differs (or there is none), the TV asks for "my menu image". The
+  server refuses if the TV is archived, has no slot, or its slot is archived. Otherwise it picks the TV's
+  slot, the current version and the size class (§7.5), and returns the file as uploaded, labelled with
+  its version.
+- **Placeholder**: the same, through its own request; never refused for slot reasons. (derived) If the
+  franchise has no set for the TV's orientation, the answer is "none" and the TV drops its cached
+  placeholder.
+- The TV writes every download to a **temporary file** and swaps it in only when complete: a broken
+  download never replaces a working menu. Failed downloads are retried with the usual backoff.
+- **APK**: §11.12.
+
+### 10.5 Reconnect and jitter
+- The TV **must reconnect** whenever the connection dies (except after revocation), with increasing
+  backoff (≈ 1 s, 2 s, 5 s, 10 s, then every 30–60 s) **plus random jitter**, so that a restarting
+  server isn't hit by all TVs at once. The pending request stream uses the same rules.
+- **Download jitter**: after "image changed" or "placeholder changed" the TV waits a random **0–60 s**
+  before downloading; after "app update available", a random **0–10 minutes**.
+- When the main connection fails, the TV also asks the **time endpoint** (§9.4).
+
+### 10.6 How the TV reacts
+| Event / re-check result | TV reaction |
+|---|---|
+| image changed | after 0–60 s, download the new version; swap it in when complete |
+| assignment changed → new slot | download the new slot's image (→ O9 for what is shown meanwhile) |
+| assignment changed → none | assignment state "none"; show the placeholder with "No menu assigned"; (derived) drop the cached menu image |
+| display info changed | store the new display info; re-render (rotation within an orientation: re-render the cached image, no download) |
+| slot archived | assignment state "slot archived"; delete the cached menu image (keep the placeholder); show the placeholder with "Menu archived" |
+| slot un-archived | assignment state back to "assigned"; re-download the slot's image and show it |
+| placeholder changed | drop the cached placeholder and fetch the new one, after 0–60 s (→ O9) |
+| TV archived | set the persistent "archived" flag; delete the cached menu image (keep the placeholder); show the placeholder with "Display inactive" |
+| TV un-archived | clear the flag; resume normal behaviour (re-check, download the menu) |
+| certificate revoked (event or "revoked" answer) | stop; don't reconnect; wipe all data except the revoked flag; show the Register button (§11.9) |
+| "unknown" answer | wipe all data; register again automatically |
+| certificate expired (by fresh server time) | wipe all data; register again automatically |
+| app update available | after 0–10 min, download the APK; show "Update available" (§11.12) |
+
+### 10.7 Reports from the TV
+- **Menu visible / hidden**: whenever it changes.
+- **App version**: with every request.
+- **Permissions** ("Display over other apps", "Install unknown apps"): (derived) with the re-check and
+  whenever they change.
+- **Panel resolution**: only at registration (and in a re-key request), **not** at renewal.
+- The server derives **online / offline** and **last seen** from the SSE connection: a TV counts as
+  offline after **5 minutes** without one.
+
+### 10.8 Versioning and compatibility
+- TV endpoints are **versioned**, and the TV reports its app version with every request.
+- The server stays **backward compatible** with older app versions (TVs not updated yet, pending TVs).
+  Support for an old version is dropped only deliberately, once no TV runs it.
+- **No minimum-version cutoff.**
+
+---
+
+## 11. TV app
+
+### 11.1 Runtime model
+- Kotlin, **Android 11+**.
+- **No device owner mode, no kiosk lock**: Home and the TV's own (OEM) settings stay reachable.
+- **Foreground service**: the connection, downloads, reporting and timers run in it. "Foreground" means
+  high priority, not visible: it has no screen, and Android keeps it alive while another app is on
+  screen. So the TV stays **online** and keeps receiving updates while someone is in the settings.
+- **Screen kept on** while the app's screen is shown (no permission needed). Some brands have their own
+  "auto power off without remote input" setting, which must be switched off once on the TV.
+- **Online** means: the TV is on (or in a standby that keeps the network), has network, and the service
+  runs. Powered off or in a suspending standby → offline (after the 5-minute grace period).
+
+### 11.2 Permissions (granted once per TV, in the settings or via adb)
+| Permission | Needed for | Without it |
+|---|---|---|
+| **Display over other apps** | Android blocks background apps from bringing a screen to the front; this permission allows it, for **start on boot**, **restart after a crash**, and **returning to the menu 15 minutes** after it left the screen | Everything else works, but someone must start or reopen the app by hand |
+| **Install unknown apps** | Installing app updates (§11.12) | Updates can't be installed (derived) |
+
+The TV reports both to the server; the GUI shows them ("auto-start: yes / no", "install updates").
+
+### 11.3 Bringing the menu back
+All of this lives in the foreground service:
+
+| Trigger | What happens |
+|---|---|
+| The app's screen leaves the screen | The screen tells the service "hidden"; the service starts a **15-minute timer** and reports "hidden" |
+| It comes back earlier | The service cancels the timer and reports "visible" |
+| The timer expires | The service brings the app's screen to the front |
+| Boot | The boot-completed broadcast starts the service, which brings the screen up |
+| Crash | The app's scheduled restart starts the service, which brings the screen up |
+
+Bringing a screen to the front needs "Display over other apps"; a foreground service alone can't do it.
+
+### 11.4 Persistent state on the TV
+| Item | Set when | Cleared when |
+|---|---|---|
+| Key pair + current certificate | registration, re-key approval, renewal | wipe (§11.9) |
+| Renewal in progress: new key pair, then its certificate (derived) | renewal starts | the new certificate is in use; wipe |
+| Pending registration: key pair, request, request ID, code | registration starts | successful registration |
+| **Revoked** flag | revocation detected | **only** by a successful registration |
+| **Archived** flag | the server says the TV is archived | the server says it's un-archived; wipe |
+| **Assignment state**: assigned / none / slot archived | from the server | wipe |
+| **Display info**: rotation, TV, store and franchise names | from the server, at registration and on every change | wipe |
+| Cached **menu image** + its version | a download completes | TV archived; slot archived; slot unassigned (derived); wipe |
+| Cached **placeholder** + its version | a download completes | replaced by a new one; no set any more; wipe |
+| **Last known server time** | every server response (forward only) | never (derived) |
+| Downloaded APK (derived) | download completes | after installing (derived) |
+
+- All of this survives reboots.
+- **Offline**: while the server is unreachable, the TV keeps showing the right cached image (menu or
+  placeholder), also after a reboot. Both caches are updated the same way: SSE event, or the version
+  check on reconnect.
+- "Dismissed" is **not** persisted: the TV retries on its next app start.
+- "Slot archived" is kept in the assignment state; there is no separate flag.
+
+### 11.5 Start-up behaviour
+| State on start-up | Behaviour |
+|---|---|
+| Fresh (no data, no revoked flag) | Goes straight to registration: generate key pair, send request, show code. |
+| Certificate expired (judged against **fresh** server time, i.e. only once the server is reachable; until then the TV shows its cached content) | Clears all data, then goes straight to registration like a fresh TV. |
+| Revoked flag set | Shows a **Register** button; nothing is sent until it is pressed. |
+| Pending request exists | Reuses the persisted key pair, request and code. If the revoked flag is set, the Register button is shown first, and pressing it re-sends the **same** request. |
+| Dismissed (the server refuses the request) | Shows "Registration rejected" + code; stops sending until the next app start. |
+| Registered, no flags | Shows the cached menu image (or the placeholder / text fallback per the persisted assignment state; "Loading menu…" if assigned but not downloaded yet); connects via SSE; re-checks. |
+| Registered, archived flag | Shows the placeholder / text fallback with "Display inactive"; connects; re-checks. |
+| Registered, assignment state "slot archived" | Shows the placeholder / text fallback with "Menu archived"; connects; re-checks. |
+
+- The revoked flag **survives reboots**. Pressing Register does **not** clear it; only a successful
+  registration (a manager or admin signs the certificate) does.
+
+### 11.6 What the screen shows (decision order)
+1. **Not registered** → a registration screen (§11.7): code, Register button, or "Registration rejected".
+2. **Archived flag** → "Display inactive". It wins over everything below, whatever the slot's state.
+3. Assignment state **"slot archived"** → "Menu archived".
+4. Assignment state **"none"** → "No menu assigned".
+5. **Assigned, but no menu image downloaded yet** → "Loading menu…", until the first download succeeds
+   (retried through the normal reconnect and re-check).
+6. **Assigned, menu image cached** → the menu image.
+
+In cases 2–5 the TV shows its **placeholder** for its orientation with the **diagnostic overlay**, or,
+if there is no placeholder, the **full-screen text fallback**.
+
+### 11.7 Screens and texts
+| Screen | Content |
+|---|---|
+| Registration | The **code**; the **Android ID** below it in a smaller font |
+| Register button | Shown when the revoked flag is set; nothing is sent until it is pressed |
+| Registration rejected | "Registration rejected" plus the code |
+| Menu | The menu image, full-screen |
+| Placeholder | The placeholder image, plus the **diagnostic overlay** in the **bottom-right corner**: small text on a contrasting background so it stands out, with franchise, store, TV name and status text |
+| Text fallback | Full-screen text: franchise, store, TV name and status text |
+| Update available | A small note in a corner (→ O10) |
+
+- **No Android ID** in the overlay or the text fallback: those are visible to every customer. The
+  Android ID is shown only on the registration screen (and on the GUI's TV detail page).
+- **Neutral status texts** (they don't expose the architecture):
+
+  | Case | Text |
+  |---|---|
+  | No slot assigned | "No menu assigned" |
+  | Assigned slot archived | "Menu archived" |
+  | TV archived | "Display inactive" |
+  | Slot assigned, image not downloaded yet | "Loading menu…" |
+
+- **Drawing**:
+  - images are **rotated** to the TV's rotation (0/90/180/270), **scaled** down or up to the screen,
+    and **fitted with black bars**: never cropped, never stretched;
+  - text (overlay, text fallback) is drawn **upright** for the TV's rotation;
+  - (derived) the registration screens are drawn without rotation, since the TV has no display info yet.
+- The TV uses its persisted display info for all of this, also while offline.
+
+### 11.8 Reacting to the server's state
+The event-by-event reactions are in §10.6. In addition:
+- **TV archived** (told on connect or via SSE): the TV sets the persistent **archived flag**, deletes its
+  cached **menu image** (keeps the placeholder) and shows the placeholder (or text fallback) with
+  "Display inactive". On un-archive it clears the flag and resumes normal behaviour.
+- **Slot archived** (told on connect or via SSE): the TV sets its assignment state to **"slot
+  archived"**, deletes its cached menu image (keeps the placeholder) and shows "Menu archived". On "slot
+  un-archived" it sets the state back to "assigned", re-downloads the slot's image and shows it.
+- If both the TV and its slot are archived, **"Display inactive"** wins.
+- A TV that is **offline** when it or its slot is archived keeps showing its menu until it reconnects,
+  then catches up through the re-check.
+- **Display info** comes with the registration and with every later change of rotation, TV name, store
+  name or franchise name.
+
+### 11.9 Wiping data
+| Situation | Cleared | Kept | Then |
+|---|---|---|---|
+| Certificate expired (by fresh server time) | everything: cached menu image and placeholder, display info, assignment state, flags, key pair, certificate | (derived) last known server time | registers automatically like a fresh TV (no Register button) |
+| Answer "unknown" | same as expired | same | same |
+| Revoked (SSE event or "revoked" answer) | everything: cached menu image and placeholder, display info, assignment state, archived flag, key pair, certificate | the **revoked flag**; (derived) last known server time | **no reconnect** (the exception to the reconnect rule); shows the Register button |
+
+### 11.10 Certificate renewal and expiry on the TV
+- With fresh server time, the TV checks its certificate dates:
+  - from **day 90** (90 days before expiry), it renews (§9.10): new key pair → renewal request →
+    stores the new certificate → reconnects with it;
+  - **expired** → wipe and register again (§11.9).
+- When the main connection fails, the TV asks the **time endpoint**, so it can recognise an expired
+  certificate even though the handshake rejects it.
+- Starting up while the server is unreachable: no judgement; the TV shows its cached content.
+- (impl.) How often a failed renewal is retried.
+
+### 11.11 Menu visible / hidden
+- The TV reports **"menu visible / hidden"** whenever it changes. The GUI shows it with the connection,
+  e.g. "Online · menu hidden (another app open)".
+- Hidden for **more than 30 minutes** → Dashboard → Needs attention (active TVs).
+- Independently, the 15-minute timer brings the menu back if the permission is granted (§11.3).
+
+### 11.12 App updates
+- The **server distributes the APK**. An **Admin** uploads a new version on the **App updates** page.
+  The server rejects it unless it has **our package name**, is signed with **our signing key**
+  (fingerprint from the server config) and has a **higher version number**. Maximum **200 MB**. Logged
+  as `app_uploaded`.
+- The server pushes **"app update available"** via SSE; offline TVs see the new version in their
+  re-check when they reconnect.
+- The TV downloads the APK **in the background** (after a random 0–10 minute wait) while the menu keeps
+  showing.
+- The TV then shows a small **"Update available"** note in its corner. Android's install dialog opens
+  **only when someone presses OK** on the remote while the menu is on screen; it never pops up by
+  itself and covers the menu.
+- Needs the one-time **"Install unknown apps"** permission.
+- After installing, the app restarts and reports its new **app version**.
+- **No rollback**: Android doesn't allow downgrades without uninstalling, which wipes the app's data
+  (and with it the TV's key pair). A bad release is fixed by uploading a newer one.
+- GUI: the TV list and detail page show the app version; the App updates page lists the uploaded
+  versions and how many TVs run each; **active TVs on an outdated version for more than 7 days** →
+  Needs attention.
+
+### 11.13 Languages
+- The app is **multilingual**: **English and Russian** as the baseline.
+- All user-facing texts live in **translation files**, so more languages can be added without code
+  changes.
+- The language follows the **TV's system language**; unsupported languages fall back to **English**.
+
+### 11.14 First-time TV setup (checklist)
+1. Sideload the APK once (USB or adb).
+2. Grant **"Display over other apps"** and **"Install unknown apps"**.
+3. Switch off the brand's own auto power-off, if it has one.
+4. Make sure the store network allows outbound traffic to the TV port (**8443**).
+5. Open the app, note the code on the screen, and register the TV in the GUI (code check).
+
+### 11.15 App signing key
+- Separate from the CA: a private key plus a **self-signed certificate** in a password-protected
+  keystore, created once with about **30 years** validity.
+- Used only to build release APKs; **never on the server or the TVs**. Kept **offline**, with at least
+  one **backup** in a separate place.
+- **Must never change**: updates must be signed with the same key, and the Android ID depends on it.
+  Android 9+ key rotation is **not** used (it's unclear whether the Android ID survives it).
+- The server knows only its **fingerprint**, to check uploaded APKs.
+
+---
+
+## 12. Web admin GUI
+
+### 12.1 General conventions
+- **Screens**: Login, Dashboard, Franchises (with a Placeholder tab), Stores, TVs, Pending
+  registrations, Image-slots, History, App updates (Admin only).
+- **App shell**: a top bar with the app name and the user + role menu; a left sidebar with Dashboard,
+  Franchises, Stores, TVs, Pending (with a count badge), Image-slots, History, and App updates (Admins
+  only).
+- **List pages**: search, filters, a "show archived" toggle and a "+ New" button; rows open detail
+  pages.
+- **Detail pages**: breadcrumbs; a header with the actions (Edit / Move… / Archive / Delete); tabs
+  below. Archived (frozen) entities show only Un-archive / Delete.
+- **Archived rows** are greyed out and hidden unless "show archived" is on.
+- **Times** are stored in UTC and shown in the **viewer's local time zone**, formatted per the GUI
+  language.
+- **Optimistic locking**: every entity carries a revision number. A save based on an outdated revision
+  is refused: "Changed by someone else — reload to see the latest version".
+- **Delete** is shown only to Admins. It is enabled only for archived entities whose dependants are all
+  archived (a tooltip explains otherwise), and for **expired** TVs. **Revoked** TVs have no Delete
+  button.
+- Related entities **link** to each other.
+- **Confirmation dialogs warn about side effects**, e.g.:
+  - moving a store: all its TVs' slots will be unassigned;
+  - archiving a franchise that has active stores, slots or TVs;
+  - archiving a store: its TVs are archived too (derived);
+  - moving a slot: it will be unassigned from its TVs (derived);
+  - changing a TV's store or its rotation across orientations: the slot will be unassigned;
+  - image rollback / remove warnings (§7.3);
+  - deleting an archived TV, store or franchise: archived TVs get their certificates revoked (derived).
+- **Language**: the browser's language; **English and Russian**, all texts in translation files;
+  unsupported languages fall back to **English**.
+
+### 12.2 Login and session screens
+- **Login page**: a single **"Sign in with Microsoft"** button (Entra, own tenant); no local passwords.
+  After sign-in → the Dashboard, or the originally requested page.
+- **Not authorized page**, for users in neither group: shows the signed-in account, advises asking IT
+  to be added to the appropriate group, and offers Sign out.
+- **User menu** (top right): name, role, Sign out.
+
+### 12.3 Dashboard
+- **Franchise filter** (All / one franchise) narrows everything franchise-related. Pending
+  registrations, re-key requests, CA expiry and outdated app versions stay visible whatever the filter.
+- **Summary cards**, each linking to its details:
+  - **Pending registrations**;
+  - **Offline TVs** (of total);
+  - **Needs attention**;
+  - **Certificates expiring ≤ 30 days**: auto-renewal (due from day 90) hasn't happened. Counts
+    **active and archived** TVs, not revoked or expired ones.
+- **Offline TVs** list: name, store, franchise, offline duration. A TV counts as **offline after 5
+  minutes** without an SSE connection (grace period for blips).
+- **Needs attention** list (offline TVs are **not** included; they have their own card and list):
+  - **active** TVs with no slot, or with an archived slot;
+  - slots whose TVs get a fallback size (§7.3);
+  - franchises missing a placeholder orientation their TVs need (→ O8);
+  - active stores, slots or TVs under an **archived franchise**;
+  - **archived TVs still connecting** (online now, or seen within the last 7 days): the only entry about
+    non-active TVs;
+  - **active** TVs whose menu has been **hidden for more than 30 minutes**;
+  - **active** TVs running an **outdated app version for more than 7 days** (derived: counted from the
+    upload of the first version newer than the one the TV runs);
+  - TVs with a **waiting re-key request**;
+  - **CA expiry**: server TLS certificate ≤ 60 days, TV intermediate ≤ 1 year, server intermediate
+    ≤ 2.5 years before expiry.
+- **Recent activity**: the last ~10 history entries, with a link to the History page.
+- **Live updates via AJAX**: data is fetched in the background about every 30 s and updated in place,
+  without reloading the page.
+- **No notifications** (no email, no Teams): the Dashboard is the only place problems are surfaced.
+
+### 12.4 Franchises
+- **List**: name, description, counts of stores / TVs / slots, status; search by name; "show archived";
+  "New franchise".
+- **Create / edit**: name (required), description.
+- **Detail page**: name, description, status; tabs **Stores**, **Image-slots**, **Placeholder**,
+  **History**.
+- **Actions**: archive / un-archive (warns if it has active children, doesn't block); delete (Admin;
+  blocked until all dependants are archived; cascades).
+
+### 12.5 Stores
+- Fields: **name and description only** (plus the franchise).
+- **Global list** across all franchises, with a **franchise filter**, "show archived" and name search;
+  also shown as a tab inside each franchise. Columns: name, franchise, description, TV count,
+  online / offline counts, status.
+- **Create / edit**: name (required), description, franchise.
+- **Detail page**: name, description, franchise, status; its **TVs** with their status; **History**
+  tab.
+- **Actions**:
+  - **move** to another franchise (warns that all its TVs' slots will be unassigned);
+  - **archive** (cascades to its TVs) / **un-archive** (no cascade; picks an active franchise if its
+    franchise is archived);
+  - **delete** (Admin; blocked until all its TVs are archived; cascades to the TVs, revoking them).
+
+### 12.6 TVs
+- **List** columns: name, store, franchise, rotation, slot (or "No slot assigned" / "Slot archived"),
+  connection (online / offline, "menu hidden"), last seen, cert expiry, app version.
+  - Filters: franchise, store, connection, slot state (all / assigned / no slot assigned / slot
+    archived); name search.
+  - "Show archived" also shows **revoked** and **expired** TVs. Inactive rows show their state:
+    Archived / Revoked / Expired.
+- **Detail page**, tabs **Overview** and **History**:
+  - **Display**: rotation; slot (**Change slot** / **Unassign**); **serving info**: size, orientation,
+    version and a thumbnail of the image the TV currently gets.
+  - **Device**: connection (+ menu visible / hidden), last seen, **resolution**, **Android ID**,
+    **device model**, app version, permissions (auto-start, install updates), cert code, cert expiry,
+    registered date + user.
+  - **Re-key request box** when one is waiting: code, first seen, and **Replace certificate**, disabled
+    while the TV is online.
+  - Description.
+- **Resolution** is reported by the TV; it is read-only in the GUI and never set by users.
+- **Edit** (managers and admins): name, description, store, rotation, slot.
+  - **Changing the store unassigns the slot** by default (the TV shows "No menu assigned"); the dialog
+    may offer picking a new slot right away.
+  - **Changing rotation across orientations** (0°/180° ↔ 90°/270°) also **unassigns the slot**; within
+    the same orientation the slot is kept.
+  - The slot picker offers only **active slots of the TV's franchise** that match its orientation.
+- **Actions**: archive / un-archive (managers and admins); **revoke** and **delete** (Admin only).
+  Archived TVs: Un-archive, Delete, and Replace certificate when a re-key request waits. Revoked TVs:
+  none (shown as "revoked" or "revoked, scheduled for deletion"). Expired TVs: Delete (Admin).
+
+### 12.7 Orientation picker and slot picker
+Used in the Register dialog and in TV edit.
+- **Orientation picker**:
+  - always shows a **schematic TV** (bottom bezel, lit power LED, the text "TV" on the screen), drawn
+    rotated for each option; **no thumbnails**;
+  - the four options sit on a **clock dial**: 0° at 12 o'clock, 90° at 3, 180° at 6, 270° at 9;
+  - convention: **90° = image rotated 90° clockwise** (the image's top faces right).
+- **Slot picker** (below the orientation picker):
+  - shows the **thumbnail** of the selected slot's current image;
+  - on an **orientation mismatch** (the TV's new orientation no longer fits the slot), the thumbnail is
+    **greyed out** and a warning **under the slot picker** states the mismatch and that the slot **will
+    be unassigned** on save, e.g. "Orientation mismatch: 'Burgers board' is landscape, the TV is now
+    portrait (90°). The slot will be unassigned when you save."
+
+### 12.8 Pending registrations
+- **Pending tab**: code, **Android ID**, first seen, resolution, device model, Android version, network
+  address. Actions **Register** and **Dismiss** (managers and admins).
+- **Register dialog**: a hint to check the code on the TV's screen; name, description, store,
+  orientation picker, slot picker (optional), resolution (reported, read-only).
+- **Dismissed tab**: code, Android ID, device model, date, dismissed by; **Un-dismiss** (Admin only).
+- Re-key requests are **not** listed here (they appear on the TV's detail page), unless their old record
+  was revoked or deleted (§9.7).
+
+### 12.9 Image-slots
+- **List**: preview thumbnail, name, franchise, orientation, sizes present (1080 / 768 / 720), TV count,
+  status. Filters: franchise, orientation; name search; "show archived"; "+ New slot".
+- **Create**: franchise, name, description, orientation (with a note that it can't be changed later),
+  and the **1080p image, required at creation**.
+- **Detail page** (header actions Edit / Move… / Archive / Delete; tabs):
+  - **Images**: one card per size (preview, dimensions, format) with Upload / Replace / **Remove**
+    (Remove only for the optional 768p / 720p). Drag & drop; files that aren't JPEG / PNG or have the
+    wrong size are rejected (§7.2).
+  - **Versions**: the version list with thumbnails per size, date, user and **Rollback**.
+  - **TVs**: the TVs the slot is assigned to: name, store, online status, and the size each TV gets.
+  - **History**: the slot's history entries.
+- **Fallback warning** on the list and the detail page, and **rollback / remove warnings** in the
+  dialogs (§7.3).
+
+### 12.10 Placeholder tab (franchise detail page)
+- **One row of size cards per orientation** (landscape, portrait), each like a slot's Images tab:
+  Upload / Replace / Remove; Remove for 768p / 720p individually, and **Remove set** for the whole
+  orientation.
+- **Versions** per set with **Rollback**, also for a removed set, so it can be restored.
+- The same fallback, rollback and remove warnings as slots.
+- Read-only while the franchise is archived.
+
+### 12.11 History
+- **History tab** on every detail page; franchise and store pages have the **"include
+  stores/TVs/slots"** toggle.
+- **Global History page**: filters for entity type, franchise, store, action, user and date range, plus
+  a name search that also finds deleted entities.
+- Entries show resolved references (§8.5) and, for image changes, the thumbnail.
+
+### 12.12 App updates (Admin only)
+- Upload a new APK (checks in §11.12).
+- The list of uploaded versions, with how many TVs run each.
+
+### 12.13 Labels: GUI vs TV
+| Situation | GUI shows | TV shows |
+|---|---|---|
+| No slot assigned | "No slot assigned" | "No menu assigned" |
+| Assigned slot archived | "Slot archived" | "Menu archived" |
+| TV archived | "Archived" | "Display inactive" |
+| Assigned, image not downloaded yet | serving info of the image it should get | "Loading menu…" |
+| Another app on screen | "Online · menu hidden (another app open)" | (the other app) |
+| Revoked TV | "Revoked" / "revoked, scheduled for deletion" | Register button |
+| Expired TV | "Expired" | registration screen with a new code |
+
+---
+
+## 13. Operations & maintenance
+
+### 13.1 Certificates and keys
+| Item | Lifetime | How it is renewed | Dashboard warning |
+|---|---|---|---|
+| GUI certificate (Let's Encrypt) | short | automatically by Caddy (TLS-ALPN on 443) | — |
+| Server TLS certificate | 2 years | **manually**, signed with the offline server intermediate; dropped into the secrets folder; loaded without a restart | ≤ 60 days before expiry |
+| Server intermediate | ~5 years | offline, signed by the root; no app update needed | ≤ 2.5 years before expiry |
+| TV intermediate | ~5 years | replaced ≥ 180 days before expiry; the server trusts old and new during the overlap | ≤ 1 year before expiry |
+| Root CA | ~20 years | needs an app update (built into the APK) | — |
+| TV certificates | 180 days | automatically by the TVs, from day 90 | card: expiring ≤ 30 days |
+| App signing key | ~30 years | **never changes** | — |
+
+### 13.2 Backup and restore
+- **Back up**: `pg_dump`, the images folder (with thumbnails and APKs) and the secrets folder; encrypt
+  and restrict access (they contain the TV intermediate key).
+- **Separately and offline**: root CA key, server intermediate key, app signing key, never together
+  with the server backups.
+- **After restoring the database**, the server replays the certificate journal at start-up (§3.9).
+  TVs whose records are missing get "unknown" and re-register (as pending or re-key requests).
+
+### 13.3 Clock
+- The server host's clock must be synced via **NTP** (§9.4).
+
+### 13.4 Accepted risks
+- A server clock that jumps far ahead makes TVs re-register and can leave their last known server time
+  in the future; recovery = reinstalling the app (§9.4).
+- A forged registration approved by mistake gets menu images and names, nothing more (§9.14).
+- Restoring the database and the secrets folder from the same backup defeats the certificate journal
+  (§3.9).
+
+### 13.5 Setting up a deployment (derived outline)
+1. Create the PKI offline: root CA, server intermediate (server-auth only, pathLen=0), TV intermediate
+   (client-auth only, pathLen=0), and the server TLS certificate for the TV hostname.
+2. Put the TV intermediate key and certificate and the server certificate, chain and key into
+   `/srv/online-menu/secrets`; keep the root and server intermediate keys offline.
+3. Create the app signing keystore (once, ~30 years) and back it up offline.
+4. Build the APK with the TV hostname and port and the root CA certificate built in.
+5. Register the GUI app in Entra (single tenant) with the app roles `MenuManager` and `Admin`, assigned
+   to the two groups.
+6. DNS for both hostnames; publish ports 443 and 8443 only; start the three containers.
+
+---
+
+## 14. Decision log: superseded and rejected alternatives
+
+### 14.1 Superseded decisions
+Earlier decisions or proposals that were replaced. Only the "Final" column is valid.
+
+| Topic | Earlier | Final |
+|---|---|---|
+| Image rotation | Server rotated images before sending | TV rotates; the server serves images as uploaded |
+| Slot orientation | Slots had no orientation; later, orientation changes were tracked in the version register | Orientation locked at slot creation |
+| Image sizes | Full HD required, HD optional | 1080p required; 768p and 720p optional |
+| TV certificate lifetime | 90 days, renewal from 30 days before expiry | 180 days, renewal from day 90 |
+| Roles | One role | Menu manager and Admin, through Entra groups |
+| History | Only image changes were logged | Unified log of all changes; images also have a separate version register |
+| TV moved to another store | User must re-pick a slot | Slot unassigned by default; the dialog may offer picking a new one |
+| Renewal trigger | Server announces that renewal is due | The TV tracks renewal itself, using server time |
+| Expired certificates | Server answers "expired" | Rejected in the handshake; the TV judges expiry by server time |
+| Android ID on the TV | Shown in the diagnostic overlay | Only on the registration screen (and in the GUI) |
+| TV status texts | "No image assigned" / "Image archived" | "No menu assigned" / "Menu archived" |
+| Dashboard certificate warning | ≤ 14 days | ≤ 30 days |
+| Dismissed devices | Device model not stored | Android ID and device model stored |
+| Orientation picker | Slot thumbnail on the schematic TV | Schematic TV only; thumbnail in the slot picker |
+| Archiving an assigned slot | Briefly: clear the assignment | Undone: the assignment is kept; the TV shows "Menu archived" |
+| Return to the menu | After N minutes without remote input | 15-minute timer from when the menu left the screen (background apps can't see remote input) |
+| Re-key refresh | Device model and Android version | Device model and resolution |
+| Registration code | Prefix of the certificate fingerprint | Prefix of the public-key fingerprint (no certificate exists yet) |
+
+### 14.2 Rejected alternatives
+Don't propose these again without a new reason.
+
+| Alternative | Why it was rejected |
+|---|---|
+| Per-entity history tables; tombstones to keep foreign keys | One unified log with snapshot references, no foreign keys, ids resolved at read time |
+| Snapshot fields on the TV record, or a separate revocation table, for revoked TVs whose store was deleted | A nullable store reference is enough |
+| Pinning the server intermediate's key in the APK | Every rotation would need an app update; the TV checks the role instead |
+| A revocation list (CRL) on the TV | The server checks every certificate against its records |
+| Device owner mode | Needs a factory reset and adb per TV; it would have given silent updates, but isn't worth it |
+| Kiosk lock, home-launcher role | Home and the OEM settings must stay reachable |
+| Automatically revoking the old record when the same Android ID registers again | A forged request plus a careless approval would knock out a real TV |
+| Refusing such requests with a message on the TV | Nothing may happen on the TV: neutral re-key flow instead |
+| A GUI link between records that share an Android ID | Clutter |
+| Needs attention entries for missing permissions or device owner | Not needed |
+| Hardware key attestation | Support varies on TVs; the human code check is the defence |
+| Retention limits, purging old versions | Whole-set versions share files (would need reference counting) |
+| Email / Teams notifications | The Dashboard is the only place |
+| Minimum app version / emergency brake | Backward compatibility instead |
+| Port 80 for Let's Encrypt | TLS-ALPN on 443 |
+| SNI passthrough or a second IP address for the TV API | Separate port 8443 |
+| Accepting expired certificates in the handshake just to answer "expired" | The TV judges expiry itself |
+| A TV-side safeguard against server clock jumps | Accepted risk, given NTP |
+| Android 9+ APK key rotation | Unclear whether the Android ID survives it |
+| Safety-net polling | SSE plus the re-check on every connect cover it |
+| Scheduled menus | One fixed set per slot, changed by hand |
+| Server-side rotation or resizing for TVs | The TV rotates and scales; the server serves files as uploaded |
+
+---
+
+## 15. Deferred to implementation
+- Repository layout, build tooling, CI, database migrations.
+- Physical database schema.
+- History: resolving ids (a LEFT JOIN per `entity_type`, or a second lookup query); an optional
+  structured `details` field; how current user names are known (e.g. a table of users seen at sign-in).
+- API design: paths, payloads, SSE event names, error codes, versioning scheme of the TV endpoints.
+- Folder layout and file naming in the images folder; thumbnail format.
+- Translation file formats and libraries (React; Android string resources).
+- Where the Entra client credential is kept (the secrets folder is the natural place).
+- Exact backoff and jitter values within the agreed ranges; how often a failed renewal is retried.
+- How the APK build embeds its build date, the TV hostname and port, and the root CA certificate.
+- Health-check endpoints; log format.
+- Rate limiting and stream caps.
+- A `.gitattributes` file to pin line endings (the working copy is on Windows).
+- Whether GUI pages other than the Dashboard update live (only the Dashboard is specified).
+
+---
+
+## 16. Open points (not decided)
+Found while compiling this specification. Each has a recommendation. **None of them is applied** above:
+where a section depends on one, it says "→ O*n*".
+
+**O1 — Server certificate validity vs. last known server time (important).**
+- The TV checks the server certificate's validity dates against its last known server time (§9.3,
+  §9.4). That time lags behind real time: it starts at the APK's build date and only advances on
+  contact.
+- A server certificate issued later than that time (every 2-year renewal; also a replaced server
+  intermediate) has a "not before" date in the TV's future, so:
+  - a fresh TV installed from an APK built before the current server certificate can never connect
+    (the time endpoint uses the same TLS check);
+  - a TV that was offline, or simply between two heartbeats, when the new certificate was loaded can't
+    reconnect.
+- **Recommendation**: the TV checks only the **expiry** ("not after") of the server chain against its
+  last known server time and ignores "not before". (Alternative: backdate "not before" on every server
+  certificate and intermediate to before the oldest APK build in use. That is fragile and easy to
+  forget.)
+
+**O2 — Re-key request whose old record expires.**
+- §9.7 moves a re-key request to Pending when the old record is revoked or deleted; expiry isn't
+  mentioned. By the Android ID rules (§9.6), an expired record no longer makes it a re-key request.
+- **Recommendation**: also move it to Pending when the old record expires.
+
+**O3 — Thumbnail for `image_rolled_back`.**
+- A rollback can change several sizes at once, but an entry has one thumbnail and one `image_size`.
+- **Recommendation**: the 1080p image of the restored version.
+
+**O4 — Initial image at slot creation.**
+- Logging only `created` leaves the first version without a thumbnail in the history.
+- **Recommendation**: also log `image_uploaded` (1080p, with thumbnail), caused by `created`.
+
+**O5 — Log entries for deleting an archived TV.**
+- The record isn't deleted at once: it is revoked and "scheduled for deletion".
+- **Recommendation**: `revoked` by the Admin, noting that it was scheduled for deletion
+  (→ `slot_unassigned`), then `deleted` by the System when the latest certificate expires.
+
+**O6 — Code format.**
+- The length and alphabet of the registration code and the cert code aren't decided.
+- **Recommendation**: 8 characters of the public-key fingerprint in Base32 (A–Z, 2–7), shown in two
+  groups (e.g. `ABCD-EFGH`); the cert code is formed the same way from the certificate's key.
+
+**O7 — GUI preview thumbnails.**
+- The server's only image processing is "generating history thumbnails", but the GUI also needs
+  previews (slot list, Versions tab per size, TV serving info, slot picker), and full images (up to
+  20 MB) are too heavy for lists.
+- **Recommendation**: make one ~320 px thumbnail per uploaded file at upload time, keep it forever, and
+  use it both for history entries and as the GUI preview.
+
+**O8 — "Franchises missing a placeholder orientation their TVs need".**
+- Placeholders are optional. If this means "the franchise has active TVs of that orientation", a
+  franchise that deliberately has no placeholder is flagged forever.
+- **Recommendation**: flag a franchise only while one of its TVs actually shows the text fallback
+  (no slot, slot archived, TV archived, or menu not downloaded yet) because there is no set for its
+  orientation.
+
+**O9 — What the screen shows while a replacement image is on its way.**
+- Reassignment to another slot: keep showing the old slot's image until the new one is downloaded, or
+  switch to "Loading menu…" at once?
+- "Placeholder changed": the TV "drops its cached placeholder and fetches the new one"; with up to
+  60 s of download jitter that can mean a minute of text fallback.
+- **Recommendation**: keep showing the current image until its replacement is complete (as with a new
+  version of the same slot). Drop it at once only when nothing will replace it (slot unassigned, set
+  removed) or when the TV moved to another franchise.
+
+**O10 — Position of the "Update available" note.**
+- The diagnostic overlay is in the bottom-right corner; the note's corner isn't decided.
+- **Recommendation**: bottom-left, in the same small, contrasting style.
+
+**O11 — Rolling a placeholder set back to an empty-set version.**
+- Rolling back to an empty-set version would just remove the set.
+- **Recommendation**: don't offer Rollback on empty-set versions; Remove set does that.
+
