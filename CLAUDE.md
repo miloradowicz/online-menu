@@ -92,8 +92,9 @@ its franchise is derived from the store). Image-slots and placeholder sets belon
     unassigned (store change, orientation change, store or slot moved to another franchise).
   - **"Slot archived"** — the assigned slot was archived without unassigning it first.
 - A slot is **optional at registration**, and a manager or admin can **unassign** a TV's slot later.
-- **Menu visible / hidden**: the TV reports whether the menu is on screen; shown with the connection,
-  e.g. "Online · menu hidden (another app open)".
+- **Menu visible / hidden / screen off**: the TV reports whether the menu is on screen, or the TV's
+  screen is off (standby); shown with the connection, e.g. "Online · menu hidden (another app open)",
+  "Online · screen off".
 - **App version**, and whether the **"Display over other apps"** (auto-start: yes / no) and
   **"Install unknown apps"** permissions are granted — reported with **every re-check** (the TV stores
   and compares nothing; the server compares and updates its record).
@@ -492,8 +493,11 @@ Certificate-based (mutual TLS, server-side CA).
     the menu comes back earlier).
 
   Without it everything else works, but someone must start / reopen the app by hand.
-- The TV **reports "menu visible / hidden"** to the server whenever it changes. Hidden for
-  **> 30 minutes** → Needs attention.
+- The TV **reports "visible" / "hidden" / "screen off"** whenever Android signals a change: screen not
+  on (Android's "screen off" / "interactive") → "screen off"; screen on but our screen not visible →
+  "hidden"; else "visible". Hidden for **> 30 minutes** → Needs attention; **screen off doesn't
+  count**, and the 15-minute timer is **paused** while the screen is off. (Brands differ: a TV that
+  drops the network in standby goes offline instead.)
 - A TV is online while it's on (or in a standby that keeps the network), has network, and the service
   runs. Powered off / suspended standby → offline (after the 5-minute grace period).
 
@@ -659,7 +663,7 @@ Image-slots, History, App updates (Admin only).
   - active stores / slots / TVs under an **archived franchise**;
   - **archived TVs still connecting** (online now or seen within the last 7 days) — the only entry
     about non-active TVs;
-  - **active** TVs whose menu has been **hidden > 30 minutes**;
+  - **active** TVs whose menu has been **hidden > 30 minutes** ("screen off" doesn't count);
   - **active** TVs running an **outdated app version > 7 days**;
   - TVs with a **waiting re-key request**;
   - **CA expiry**: server TLS certificate ≤ 60 days, TV intermediate ≤ 1 year, server intermediate
@@ -751,13 +755,13 @@ Image-slots, History, App updates (Admin only).
 
 ### TVs (AGREED)
 - **List**: columns name, store, franchise, rotation, slot (or "No slot assigned" / "Slot archived"),
-  connection (online/offline, "menu hidden"), last seen, cert expiry, app version. Filters: franchise, store, connection,
+  connection (online/offline, "menu hidden", "screen off"), last seen, cert expiry, app version. Filters: franchise, store, connection,
   slot state (all / assigned / no slot assigned / slot archived); name search; "show archived" toggle
   (also shows **revoked** and **expired** TVs). Inactive rows show their state: Archived / Revoked / Expired.
 - **Detail page** (tabs Overview, History):
   - Display: rotation, language, slot (Change slot / Unassign), **serving info** (size, orientation, version,
     thumbnail of the image the TV currently gets).
-  - Device: connection (+ menu visible / hidden), last seen, **resolution**, **Android ID**,
+  - Device: connection (+ menu visible / hidden / screen off), last seen, **resolution**, **Android ID**,
     **device model**, app version, permissions (auto-start, install updates), cert code, cert expiry,
     registered date + user.
   - **Re-key request** box when one is waiting (code, first seen; **Replace certificate**, disabled

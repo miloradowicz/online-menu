@@ -103,7 +103,7 @@ one PostgreSQL instance are ample; no clustering is planned (derived).
 | **Assignment state** | Persisted on the TV: assigned / none / slot archived. |
 | **Diagnostic overlay** | Small text box in the bottom-right corner, over a placeholder: franchise, store, TV name, status text. |
 | **Text fallback** | Full-screen text with the same information, used when there is no placeholder for the TV's orientation. |
-| **Menu visible / hidden** | Whether the app's screen is on the TV's screen. Reported by the TV. |
+| **Menu visible / hidden / screen off** | Whether the app's screen is on the TV's screen, or the TV's screen is off (standby). Reported by the TV (§11.11). |
 | **Online / offline** | A TV is online while its SSE connection is open. It counts as offline after 5 minutes without one. |
 | **Needs attention** | The Dashboard's list of problems (§12.3). |
 | **Server time** | The server's current time, carried in every server response. |
@@ -378,7 +378,7 @@ Owns its stores, its image-slots and up to two placeholder sets (landscape, port
 | app version | reported by the TV with every request |
 | permissions | reported by the TV: "Display over other apps" (auto-start) yes/no; "Install unknown apps" yes/no |
 | connection | online / offline, last seen |
-| menu visible / hidden | reported by the TV, with the time of the last change (for "hidden > 30 minutes") |
+| menu visible / hidden / screen off | reported by the TV, with the time of the last change (for "hidden > 30 minutes") |
 | current certificate | fingerprint, cert code, expiry date |
 | pending renewal | at most one: signed but not used yet; identified by fingerprint |
 | latest expiry ever issued | (derived) needed to delete a revoked record at the right time |
@@ -767,7 +767,7 @@ re-check when they reconnect (§10.3).
   placeholders; **pending requests and dismissed devices**; **certificate events** (registration,
   renewal, replacement, revocation, expiry); and **app uploads**.
 - **Not** logged: sign-ins, sign-outs and access denials. Also not logged (derived): the creation of
-  registration requests, and what TVs report (connection, menu visible / hidden, app version,
+  registration requests, and what TVs report (connection, menu visible / hidden / screen off, app version,
   permissions).
 
 ### 8.2 Actions
@@ -1092,7 +1092,7 @@ A request whose Android ID belongs to an **active or archived** TV.
 | Menu image | required | Conditional download (§10.4): the TV sends the hash it has; "not modified", or the TV's current menu image labelled with its file hash; refused if the TV is archived, has no slot, or its slot is archived. |
 | Placeholder image | required | Conditional download, like the menu image: the placeholder for the TV's orientation and size class, or "none"; never refused for slot reasons. |
 | Certificate renewal | required | New key / request → signed certificate (kept as the pending renewal). |
-| Reports | required | Menu visible / hidden; permissions (§10.7). |
+| Reports | required | Menu visible / hidden / screen off (§10.7, §11.11). |
 | APK | required | The latest app version (§11.12). |
 
 - All TV endpoints are **versioned**; the TV sends its **app version with every request**; every
@@ -1199,7 +1199,7 @@ certificate. Events are **notifications, not pointers to files**:
 | app update available | after 0–10 min, download the APK; show "Update available" (§11.12) |
 
 ### 10.7 Reports from the TV
-- **Menu visible / hidden**: whenever it changes.
+- **Menu visible / hidden / screen off**: whenever Android signals a change (§11.11).
 - **App version**: with every request.
 - **Permissions** ("Display over other apps", "Install unknown apps"): with **every re-check**.
 - **Resolution**: in the registration (and re-key) request, and with **every re-check**. It is the
@@ -1251,7 +1251,8 @@ All of this lives in the foreground service:
 
 | Trigger | What happens |
 |---|---|
-| The app's screen leaves the screen | The screen tells the service "hidden"; the service starts a **15-minute timer** and reports "hidden" |
+| The app's screen leaves the screen (screen still on) | The screen tells the service "hidden"; the service starts a **15-minute timer** and reports "hidden" |
+| The TV's screen turns off (standby) | The service reports "screen off" and **pauses** the timer |
 | It comes back earlier | The service cancels the timer and reports "visible" |
 | The timer expires | The service brings the app's screen to the front |
 | Boot | The boot-completed broadcast starts the service, which brings the screen up |
@@ -1369,10 +1370,23 @@ The event-by-event reactions are in §10.6. In addition:
 - Starting up while the server is unreachable: no judgement; the TV shows its cached content.
 - (impl.) How often a failed renewal is retried.
 
-### 11.11 Menu visible / hidden
-- The TV reports **"menu visible / hidden"** whenever it changes. The GUI shows it with the connection,
-  e.g. "Online · menu hidden (another app open)".
-- Hidden for **more than 30 minutes** → Dashboard → Needs attention (active TVs).
+### 11.11 Menu visible / hidden / screen off
+- The TV reports one of three states whenever Android signals a change. Two separate Android sources:
+  - **screen on / off**: Android's "screen on" / "screen off" notifications (and whether the device is
+    "interactive");
+  - **our screen shown / not shown**: the app screen's own lifecycle.
+- Combined in a fixed order:
+  1. screen not on → **"screen off"**;
+  2. screen on, our screen not visible → **"hidden"**;
+  3. otherwise → **"visible"**.
+- The GUI shows it with the connection, e.g. "Online · menu hidden (another app open)", "Online ·
+  screen off".
+- **Hidden** for **more than 30 minutes** → Dashboard → Needs attention (active TVs). **Screen off**
+  doesn't count.
+- While the screen is off, the **15-minute timer is paused**; when the screen turns on, the menu comes
+  up at once (§11.3).
+- Brands differ: a TV that cuts the network or suspends in standby goes **offline** instead; a
+  "picture off" mode that Android still considers "screen on" counts as visible / hidden.
 - Independently, the 15-minute timer brings the menu back if the permission is granted (§11.3).
 
 ### 11.12 App updates
@@ -1493,7 +1507,7 @@ The event-by-event reactions are in §10.6. In addition:
   - active stores, slots or TVs under an **archived franchise**;
   - **archived TVs still connecting** (online now, or seen within the last 7 days): the only entry about
     non-active TVs;
-  - **active** TVs whose menu has been **hidden for more than 30 minutes**;
+  - **active** TVs whose menu has been **hidden for more than 30 minutes** ("screen off" doesn't count);
   - **active** TVs running an **outdated app version for more than 7 days** (derived: counted from the
     upload of the first version newer than the one the TV runs);
   - TVs with a **waiting re-key request**;
@@ -1531,7 +1545,7 @@ The event-by-event reactions are in §10.6. In addition:
 
 ### 12.6 TVs
 - **List** columns: name, store, franchise, rotation, slot (or "No slot assigned" / "Slot archived"),
-  connection (online / offline, "menu hidden"), last seen, cert expiry, app version.
+  connection (online / offline, "menu hidden", "screen off"), last seen, cert expiry, app version.
   - Filters: franchise, store, connection, slot state (all / assigned / no slot assigned / slot
     archived); name search.
   - "Show archived" also shows **revoked** and **expired** TVs. Inactive rows show their state:
@@ -1539,7 +1553,7 @@ The event-by-event reactions are in §10.6. In addition:
 - **Detail page**, tabs **Overview** and **History**:
   - **Display**: rotation; language; slot (**Change slot** / **Unassign**); **serving info**: size, orientation,
     version and a thumbnail of the image the TV currently gets.
-  - **Device**: connection (+ menu visible / hidden), last seen, **resolution**, **Android ID**,
+  - **Device**: connection (+ menu visible / hidden / screen off), last seen, **resolution**, **Android ID**,
     **device model**, app version, permissions (auto-start, install updates), cert code, cert expiry,
     registered date + user.
   - **Re-key request box** when one is waiting: code, first seen, and **Replace certificate**, disabled
@@ -1624,6 +1638,7 @@ Used in the Register dialog and in TV edit.
 | TV archived | "Archived" | "Display inactive" |
 | Assigned, image not downloaded yet | serving info of the image it should get | "Loading menu…" |
 | Another app on screen | "Online · menu hidden (another app open)" | (the other app) |
+| TV in standby, network kept | "Online · screen off" | (screen off) |
 | Revoked TV | "Revoked" / "revoked, scheduled for deletion" | Register button |
 | Expired TV | "Expired" | registration screen with a new code |
 
