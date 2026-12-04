@@ -11,8 +11,8 @@ When a later decision conflicts with an earlier one, the later one wins — but 
 the conflict to the user (what it overrides) before recording it.
 
 **Full specification: `docs/SPEC.md`**: every case, derived rules, the per-operation reference
-(history entries, SSE events), the decision log and the open points (none at the moment). This file is the
-condensed version; keep both in sync.
+(history entries, SSE events), the technology choices (§14), the decision log and the open points
+(**O12**: backup tool and destination). This file is the condensed version; keep both in sync.
 
 ## Hierarchy & common fields (AGREED)
 Franchise → Store (exactly one franchise) → TV (exactly one store; the TV record has a **store** field,
@@ -843,9 +843,13 @@ Image-slots, History, App updates (Admin only).
     APKs** in their own subfolders (covered by the same backup)
   - `/srv/online-menu/pgdata` → Postgres data
   - `/srv/online-menu/secrets` → **TV intermediate** CA key + server TLS cert/key (readable only by
-    the server; the root and server-intermediate keys are **not** here — they're offline)
+    the server — its non-root user, mode 700, writable for the journal; the root and
+    server-intermediate keys are **not** here — they're offline)
+  - `/srv/online-menu/caddy` → Caddy's Let's Encrypt data (avoids re-issuing on container recreation
+    and Let's Encrypt rate limits; not backed up)
 - Backup = `pg_dump` + copies of the images and secrets folders. Backups contain the **TV intermediate
-  key**, so they must be **encrypted and access-restricted**.
+  key**, so they must be **encrypted and access-restricted**. **Tool and destination: open (O12)** —
+  recommended tool restic; destination not chosen.
 - **Schedule**: automated **weekly** backup; keep the last **8 weekly** copies and **one per month for a
   year**; test a restore once after setup and after major changes. (Restoring loses up to a week;
   renewals since then come back via the certificate journal if the secrets folder survived, otherwise
@@ -861,6 +865,48 @@ Image-slots, History, App updates (Admin only).
     restored from the same backup, the journal is as old as the database.
 - **Retention**: everything is **kept forever** — history log, thumbnails, old image versions (until
   the owning entity is deleted; thumbnails even beyond). No limits.
+
+### Implementation technology (AGREED — details in SPEC §14)
+- **Repository**: one private **GitHub** repo — `docs/`, `api/` (OpenAPI), `server/` (+ `cmd/ca`
+  offline CA tool, `cmd/tvsim` TV simulator), `web/`, `tv/`, `deploy/`. **OpenAPI is the source of
+  truth**: Go server types/interface and the GUI client are generated; the TV client is hand-written.
+- **CI**: GitHub Actions; images to private **GHCR**, version-tagged; Dependabot. **No signing secrets
+  on GitHub** — CI builds an unsigned APK, release APKs are signed by hand offline. APK version code
+  from the release tag; server and app versioned separately.
+- **Server**: stdlib `net/http` (no framework); **oapi-codegen**; **pgx + sqlc** (no ORM); **goose**
+  migrations embedded, applied at start-up, forward only; config file in the secrets folder (incl.
+  Entra credential) + env vars; `log/slog` JSON. `crypto/tls` (client cert optional in the handshake,
+  required after it except registration/time); cert hot-reload; `crypto/x509` signing; journal = JSON
+  lines, fsync. SSE: own hub, events **after commit**, closes connections on revoke/re-key/expiry.
+  Entra: **go-oidc + oauth2** (not MSAL), explicit hourly refresh; refresh tokens AES-GCM. CSRF token +
+  `http.CrossOriginProtection`. Uploads: header-only checks + own EXIF-rotation / APNG parser; files
+  named by **UUID**, hash in DB; thumbnails pure Go (`x/image/draw`), JPEG. APK: avast apkparser /
+  apkverifier (to verify; fallback `apksigner`).
+- **PostgreSQL**: newest major, pinned. Names NFC-normalised; **`name_key`** = full case folding
+  computed in Go, partial unique indexes per scope (TVs only `active`/`archived`). **UUIDv7** from Go;
+  `timestamptz`; `revision` column for optimistic locking; FKs between live entities, none from
+  history; history UPDATE/DELETE refused by a trigger; one operation = one transaction.
+- **GUI**: TypeScript strict, **Vite**, **Mantine**, openapi-typescript + openapi-fetch, **TanStack
+  Query**, React Router (filters in the URL), **i18next** + `Intl`, language in `localStorage`; system
+  font stack; uploads pre-checked in the browser, XHR for progress; CSP: scripts self-only, inline
+  styles allowed.
+- **TV app**: Kotlin + coroutines, min API 30; **Jetpack Compose** (+ Compose for TV); one module, one
+  explicit **state machine**; no Hilt; **OkHttp** (+ SSE add-on, own reconnect logic),
+  kotlinx.serialization; **DataStore** + files; backup off; Android's own decoder. Keystore EC P-256;
+  CSR via **Bouncy Castle**; key manager for mTLS; **custom trust manager** (chain to built-in root,
+  exactly 3, server-intermediate role, expiry only vs last known server time). FGS "special use"
+  (verify Android 15 boot-start limits); PackageInstaller. Hostname/port/root CA from a **deployment
+  file outside the repo**; build date built in.
+- **Containers**: `server` on **distroless** non-root with a `healthcheck` subcommand; `frontend` =
+  official Caddy image + built GUI; `db` official postgres with `pg_isready`. `restart:
+  unless-stopped`; shared log settings. Update = set version in `.env`, `docker compose pull && up -d`.
+  Host: Docker + Compose plugin, NTP, firewall 443 / 8443 / SSH only.
+- **Testing**: Go unit tests; DB tests on real Postgres (**testcontainers-go**, never mocked); the
+  per-operation reference as **table-driven tests**; injectable clock + `testing/synctest`; fake OIDC
+  provider (config only). **`tvsim`** for GUI dev, load tests (~300 TVs) and protocol checks. TV app:
+  JVM tests (state machine, trust manager vs CA-tool test certs), emulator tests in CI (API 30 +
+  latest), **manual per-release checklist** on real TV models. GUI: **Vitest** + Testing Library,
+  **Playwright** end to end; CI check that all translations exist in en/ru/ky.
 
 ### Network & TLS
 - **Admin browsers → frontend container** over HTTPS with a **Let's Encrypt** certificate.

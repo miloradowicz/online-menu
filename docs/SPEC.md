@@ -10,8 +10,8 @@
 **Reading conventions**
 - Everything here is **agreed** unless it is marked:
   - **(derived)**: not discussed explicitly, but follows from the agreed rules. Implement it as written unless the user decides otherwise.
-  - **(impl.)**: deliberately left to the implementation stage (§15).
-  - **→ O*n***: an open point with a recommendation (§16). Not decided.
+  - **(impl.)**: deliberately left to the implementation stage (§16).
+  - **→ O*n***: an open point with a recommendation (§17). Not decided.
 - **Change rule:** a later decision overrides an earlier one, but every conflict is pointed out to the user before it is recorded. Update this file and `CLAUDE.md` together.
 - "Manager" means the **Menu manager** role. **M/A** in tables means "managers and admins".
 - Names in examples (`tv.example.com`, "Burgers board", "Downtown #12", code `ABCD-EFGH`) are illustrations only.
@@ -30,9 +30,10 @@
 11. TV app
 12. Web admin GUI
 13. Operations & maintenance
-14. Decision log: superseded and rejected alternatives
-15. Deferred to implementation
-16. Open points
+14. Technology choices
+15. Decision log: superseded and rejected alternatives
+16. Deferred to implementation
+17. Open points
 
 ---
 
@@ -128,6 +129,8 @@ one PostgreSQL instance are ample; no clustering is planned (derived).
 | GUI web server and TLS | Caddy |
 | Deployment | Docker Compose, **on-premise or on a Linux VPS** |
 
+Libraries, tools, repository, CI and testing: §14.
+
 ### 3.2 Containers
 | Container | Runs | Published port |
 |---|---|---|
@@ -178,20 +181,22 @@ Android TV ── TLS :8443, tv.example.com (private CA, client certificates) �
 |---|---|
 | `/srv/online-menu/images` | Slot and placeholder image files; **thumbnails** and **uploaded APKs** in their own subfolders. Covered by the same backup. |
 | `/srv/online-menu/pgdata` | PostgreSQL data |
-| `/srv/online-menu/secrets` | TV intermediate CA key and certificate; server TLS certificate, chain and key; the key that encrypts stored refresh tokens; the certificate journal. **Readable only by the server.** |
+| `/srv/online-menu/secrets` | TV intermediate CA key and certificate; server TLS certificate, chain and key; the key that encrypts stored refresh tokens; the certificate journal. **Readable only by the server** (owned by its non-root user, mode 700; writable, for the journal). |
+| `/srv/online-menu/caddy` | Caddy's data: Let's Encrypt certificates and account. Kept so that recreating the container doesn't request new certificates (Let's Encrypt rate limits). Not backed up: it can be obtained again. |
 
 - The **root CA key** and the **server intermediate key** are never on the server. They are kept offline.
 - Image files are **never changed in place** (derived): every upload is a new file, versions reference
   files, and whole-set versions share files.
 - The server computes each image file's **SHA-256 hash** once at upload and stores it with the file. The
   TV protocol identifies images by this hash (§10.4).
-- Folder layout and file naming inside the mounts: (impl.).
+- Image files are named by UUID, with the hash stored in the database (§14.2). Folder layout inside the
+  mounts: (impl.).
 
 ### 3.7 Server configuration (derived)
 The server needs at least:
 - the GUI hostname (for Caddy), and the TV hostname and port (the same values are built into the APK);
-- the Entra tenant ID, application (client) ID and client credential (where the credential is kept:
-  (impl.)), the credential's **expiry date** (for the Dashboard warning, §12.3), and the app role names
+- the Entra tenant ID, application (client) ID and client credential (kept in the configuration file in
+  the secrets folder, §14.2), the credential's **expiry date** (for the Dashboard warning, §12.3), and the app role names
   `MenuManager` and `Admin`;
 - the app's **package name** and the **signing-certificate fingerprint** that uploaded APKs must have;
 - the trusted TV intermediate(s): two during a replacement (§9.1);
@@ -200,7 +205,7 @@ The server needs at least:
   20 each, §9.2).
 
 ### 3.8 Backups and retention
-- **Backup** = `pg_dump` + copies of the images and secrets folders, **weekly**, automated (§13.2).
+- **Backup** = `pg_dump` + copies of the images and secrets folders, **weekly**, automated (§13.2). Backup tool and destination → O12.
 - Backups contain the **TV intermediate key**, so they must be **encrypted and access-restricted**.
 - The **offline keys** (root CA, server intermediate, app signing key) are backed up **separately and
   offline**, never together with the server backups.
@@ -288,7 +293,7 @@ The server needs at least:
 
 ## 5. Domain model
 
-The logical model. The physical schema is an implementation decision (§15).
+The logical model. The physical schema is an implementation decision (§16).
 
 ### 5.1 Rules for all entities
 - **All entity IDs are UUIDs**, never reused. History snapshot references depend on this.
@@ -828,7 +833,7 @@ columns; the field list above stands until that is decided.
 
 ### 8.5 Snapshot references
 - **No hard database links**: every reference stores **id + name snapshot**, so entries survive
-  deletion. History is one unified table for all entities (decision: §14).
+  deletion. History is one unified table for all entities (decision: §15).
 - At display time the GUI **resolves the ids**:
   - **live entity** → link to its page + its **current** name; if it was renamed since, both are shown,
     e.g. "Store 'Downtown #12' (now 'Uptown #12')";
@@ -1699,7 +1704,7 @@ Used in the Register dialog and in TV edit.
   and restrict access (they contain the TV intermediate key).
 - **Schedule**: an automated **weekly** backup (scheduled task on the host); keep the last **8 weekly**
   copies and **one per month for a year**. **Test a restore** once after setting it up and after major
-  changes.
+  changes. Tool and destination → O12.
   - Consequence: restoring a backup up to a week old loses that week's changes. TV renewals since then
     are recovered from the certificate journal if the secrets folder survived; otherwise those TVs get
     "unknown" and must be registered again (few per week, as renewals are spread out).
@@ -1732,9 +1737,151 @@ Used in the Register dialog and in TV edit.
 
 ---
 
-## 14. Decision log: superseded and rejected alternatives
+## 14. Technology choices
+Libraries, tools and conventions for the implementation, agreed on 2026-12-04. Items marked "to verify"
+are checked at the start of implementation; if one fails, the named fallback is used.
 
-### 14.1 Superseded decisions
+### 14.1 Repository and tooling
+- **One repository on GitHub** (private), in the existing working copy:
+
+  | Folder | Contents |
+  |---|---|
+  | `docs/` | This specification |
+  | `api/` | **OpenAPI** definitions of the admin API and the TV API |
+  | `server/` | Go server, plus the commands `cmd/ca` (offline CA tool, §14.2) and `cmd/tvsim` (TV simulator, §14.7) |
+  | `web/` | React GUI |
+  | `tv/` | Android TV app (Gradle project) |
+  | `deploy/` | `docker-compose.yml`, Caddyfile, backup script, setup and restore notes |
+
+- **OpenAPI is the single source of truth** for both APIs. The Go server's types and server interface and
+  the GUI's typed client are **generated** from it. The TV app's client is **written by hand** against
+  the same definition (SSE, mutual TLS and conditional downloads don't suit generated clients). TV
+  endpoint versioning (§10.8) is explicit in the definition.
+- **CI: GitHub Actions** builds and tests all three parts on every push and builds the Docker images.
+- **Images** are pushed to **GitHub's container registry (GHCR)**, private, tagged with the release
+  version. The production host pulls them and never builds.
+- **Dependabot** proposes updates for Go, npm, Gradle and Docker base images.
+- **No signing secrets on GitHub**: the APK keystore and CA keys never go into repository secrets. CI
+  builds an **unsigned APK**; release APKs are signed by hand on the trusted machine that holds the
+  keystore (§11.15).
+- The server and the TV app have **separate version numbers**. The APK's version code is set by CI from
+  the release tag, so it always increases.
+- The TV hostname, port and root CA certificate are not in the repository (§14.5).
+
+### 14.2 Go server
+| Topic | Choice |
+|---|---|
+| Go | Current stable release, kept up to date through Dependabot |
+| HTTP routing | Standard library `net/http` (method and path patterns); no web framework |
+| API code | **oapi-codegen**: types and a server interface generated from `api/`; a missing handler fails the build |
+| Database access | **pgx** driver (with `pgxpool`) and **sqlc**: SQL written by hand, checked against the schema at build time, typed Go functions generated. No ORM |
+| Migrations | **goose**: numbered SQL files built into the binary, applied automatically at start-up; forward only (a mistake is fixed by a new migration) |
+| Configuration | One configuration file in the secrets folder (incl. the Entra client credential, §3.7) plus environment variables from Compose |
+| Logging | Standard library `log/slog`, JSON to standard output |
+| TLS | Standard library `crypto/tls`. The TV listener **accepts but doesn't require** a client certificate in the handshake; after the handshake, every endpoint except registration and time requires one and checks its fingerprint against the record (§9.2). Expired certificates and certificates not issued by a trusted TV intermediate fail the handshake; during an intermediate replacement both are trusted |
+| Server certificate reload | Through TLS's per-connection certificate hook; the file in the secrets folder is reloaded when it changes, no restart |
+| Signing TV certificates | Standard library `crypto/x509`; the certificate request must be EC P-256 with a valid signature |
+| Offline CA tool | `server/cmd/ca`, run on the offline machine: creates the root and both intermediates (roles, pathLen=0) and signs the server TLS certificate. Also produces the test certificates (§14.7) |
+| Certificate journal | Append-only file of JSON lines, flushed to disk on every write |
+| SSE | Plain `net/http` with flushing; an in-memory hub maps each connected TV to its connection and certificate fingerprint (one server: no message broker). Events are sent **after the database transaction commits**. The hub closes connections on revocation, re-key and certificate expiry (timer). Write deadlines detect dead connections; online state comes from the stream, "last seen" is stored |
+| Entra sign-in | **go-oidc** and **golang.org/x/oauth2**: authorization code flow with PKCE, ID-token validation, roles from the `roles` claim. The hourly refresh is explicit, so rejected and unreachable can be told apart (§4.3) |
+| Stored tokens | Sessions in PostgreSQL; refresh tokens encrypted with **AES-GCM** (standard library), key in the secrets folder |
+| CSRF | Per-session token in a request header (§4.4), plus Go's `http.CrossOriginProtection` as a second layer |
+| Upload checks | Request size capped first (20 MB images, 200 MB APKs). Dimensions and colour model (CMYK) read from the header only, with the standard library. **EXIF rotation** and **animated PNG** are detected by a small parser of our own |
+| Image files | Streamed to a temporary file while hashed (SHA-256), then renamed into place. **Files are named by UUID**; the hash is stored in the database |
+| Thumbnails | Pure Go: decode, flatten transparency onto black, resize with `golang.org/x/image/draw`, save as **JPEG**. No C libraries; the server is one static binary |
+| APK checks | **avast/apkparser** (package name, version code) and **avast/apkverifier** (v2/v3 signature against the configured fingerprint). **To verify** that they are maintained; fallback: Google's `apksigner` (needs Java in the image) |
+
+### 14.3 PostgreSQL
+| Topic | Choice |
+|---|---|
+| Version | Official `postgres` image, newest major release at implementation start, pinned. Minor updates through the image tag; major upgrades as a planned dump and restore |
+| Name uniqueness | Every name is **normalised to NFC** on save. A **`name_key`** column holds its **full Unicode case folding**, computed in Go (`golang.org/x/text`). The same function serves uniqueness, name search and history name search |
+| Scope rules | Partial unique indexes: franchises `(name_key)`; stores and slots `(franchise_id, name_key)`; TVs `(store_id, name_key) WHERE state IN ('active', 'archived')` |
+| IDs | **UUIDv7**, generated in Go |
+| Times | `timestamptz` |
+| Optimistic locking | A `revision` column; `UPDATE … WHERE id = $1 AND revision = $2`, zero rows = changed by someone else |
+| Relations | Foreign keys between live entities; **none from the history log** (§8.5) |
+| History log | One table; old and new values as JSON snapshots; indexes for the History page filters; a folded snapshot-name column for name search; a **trigger refuses UPDATE and DELETE** |
+| Transactions | One operation = one transaction: the change, its cascades and all its history entries |
+
+### 14.4 Web GUI
+| Topic | Choice |
+|---|---|
+| Language | **TypeScript**, strict |
+| Build | **Vite**; static files served by Caddy with fallback to `index.html` |
+| Components | **Mantine** (incl. its dates, dropzone and form modules) |
+| API client | **openapi-typescript** and **openapi-fetch**; a middleware adds the CSRF header and turns a revision conflict into the reload message |
+| Data loading | **TanStack Query** (the Dashboard's 30-second refresh is a query setting) |
+| Routing | **React Router**; list filters are kept in the URL |
+| Translations | **i18next** with react-i18next (Russian plural forms); dates and numbers through the browser's `Intl` in the chosen language; the choice is kept in `localStorage`; server message codes map to translation keys |
+| Fonts | System font stack, no web font |
+| Uploads | Dimensions and type pre-checked in the browser (the server decides); XMLHttpRequest for upload progress |
+| Orientation picker | Own SVG component |
+| Content-Security-Policy | Scripts from our own origin only; styles allow `'unsafe-inline'` (Mantine sets CSS variables in style attributes) |
+
+### 14.5 Android TV app
+| Topic | Choice |
+|---|---|
+| Language, SDK | Kotlin with coroutines; minimum API 30 (Android 11), target the latest SDK |
+| UI | **Jetpack Compose** with Compose for TV (focus handling) |
+| Structure | One app module. The TV's life cycle is **one explicit state machine** in plain Kotlin, testable on a PC. Dependencies wired by hand (no Hilt) |
+| HTTP | **OkHttp**; hand-written client; **kotlinx.serialization** |
+| SSE | OkHttp's SSE add-on; reconnect, backoff, jitter and heartbeat timeout are our own code |
+| Persisted state | **DataStore** for display info, assignment state, flags, last known server time and the pending request; images and the APK as files in internal storage. `allowBackup=false` plus extraction rules that exclude everything |
+| Image display | Android's own decoder (no Glide or Coil); rotation, fit with black bars, transparency on black, downscaling |
+| Keys | Android Keystore, EC P-256, signing only, no validity dates; the issued certificate is stored with the key |
+| Certificate request | **Bouncy Castle** PKCS#10 builder, signed by the Keystore key |
+| Client certificate | A small key manager that hands OkHttp the Keystore key and certificate |
+| Server check | A **custom trust manager** implementing §9.3: signatures up to the built-in root, exactly three certificates, the server-intermediate role, **expiry only** against the last known server time; normal hostname check |
+| Foreground service | Type "special use" with the required permission and subtype; started on boot. **To verify** that Android 15's limits on starting foreground services from boot don't cover this type |
+| Screen on/off | Screen-on/off broadcasts registered in the service, plus the activity's visibility |
+| App update | Android's **PackageInstaller** sessions; OK on the remote opens the system confirmation |
+| Builds per deployment | TV hostname, port and root CA certificate come from a **deployment file outside the repository**, passed to the build; the build date is built in as the initial last known server time; the package name is fixed |
+
+### 14.6 Deployment
+| Container | Image | Health check |
+|---|---|---|
+| `server` | Two-stage build: static Go binary on **distroless**, running as non-root | The binary's own `healthcheck` subcommand calls its local health endpoint |
+| `frontend` | Two-stage build: Node builds the GUI, copied into the **official Caddy image** with our Caddyfile | `wget` to a local path |
+| `db` | Official `postgres` image, pinned major version | `pg_isready`; the server starts only once the database is healthy |
+
+- All containers: `restart: unless-stopped` and the shared log settings (10 × 50 MB), defined once in the
+  Compose file.
+- **Caddy's data** (Let's Encrypt certificates and account) is kept in a bind mount (§3.6), so recreating
+  the container doesn't request new certificates and run into Let's Encrypt's rate limits.
+- **Secrets folder**: owned by the server's non-root user, mode 700, mounted only into `server`; not
+  read-only, because the server appends to the certificate journal.
+- **Updating**: a release tag makes CI push version-tagged images to GHCR; on the host, set the version in
+  `.env`, then `docker compose pull` and `docker compose up -d`. Migrations run at server start.
+- **Host**: Linux with Docker Engine and the Compose plugin; NTP through chrony or systemd-timesyncd
+  (§13.3); the firewall allows only 443, 8443 and SSH.
+- **Backup tool and destination**: open → O12.
+
+### 14.7 Testing
+| Part | Level | Choice |
+|---|---|---|
+| Server | Unit | Standard `testing`: name folding (ß, Cyrillic, Ң/Ө/Ү, NFC), crafted upload files, size classes, codes, certificate requests, journal replay |
+| Server | Database | **Real PostgreSQL** through **testcontainers-go**, migrations applied: cascades, unique indexes, optimistic locking, the history trigger. The database is never mocked |
+| Server | Spec as tests | The per-operation reference (§6.7: history entries and SSE events) becomes **table-driven tests**, one row per operation |
+| Server | Time | An injectable clock and Go's `testing/synctest`: expiry, renewal from day 90, request expiry, the offline rule and heartbeats run in milliseconds |
+| Server | Sign-in | A small fake OpenID provider; only the issuer address in the configuration differs, no test-only code path |
+| All | TV simulator | **`tvsim`** (Go) speaks the real TV protocol (key, registration, SSE, re-check, conditional downloads, reports). Used for GUI development and demos without TVs, **load tests** (~300 TVs, reconnect after a server restart) and protocol checks (it shares only the API definition with the server) |
+| TV app | Unit (PC) | The state machine (every start-up row of §11.5), backoff and jitter, and the **trust manager** against test certificates from the CA tool (valid, wrong role, four certificates, expired, "not before" in the future = must pass) |
+| TV app | Emulator (CI) | Keystore key generation, certificate request, mutual TLS against a test server; Android TV emulators at API 30 and the latest API |
+| TV app | Real TVs | A **manual checklist per release** on the TV models in use: start on boot, standby and wake, the 15-minute return, update install, permissions, the brand's auto power-off |
+| GUI | Components | **Vitest** with React Testing Library: orientation picker, slot-picker mismatch warning, delete-button rules, message codes |
+| GUI | End to end | **Playwright** against the full stack in Docker Compose, with the fake sign-in provider and `tvsim` as TVs |
+| GUI, TV app | Translations | CI checks that every key and every server message code exists in English, Russian and Kyrgyz |
+
+- On GitHub Actions: unit and database tests on every push; emulator and Playwright tests on pull
+  requests and `main`.
+
+---
+
+## 15. Decision log: superseded and rejected alternatives
+
+### 15.1 Superseded decisions
 Earlier decisions or proposals that were replaced. Only the "Final" column is valid.
 
 | Topic | Earlier | Final |
@@ -1768,7 +1915,7 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | Permissions reporting | With the re-check and whenever they change | With every re-check; the TV stores and compares nothing |
 | Thumbnails | History thumbnails only | One per uploaded file, made at upload; used for history entries and as GUI previews |
 
-### 14.2 Rejected alternatives
+### 15.2 Rejected alternatives
 Don't propose these again without a new reason.
 
 | Alternative | Why it was rejected |
@@ -1806,30 +1953,49 @@ Don't propose these again without a new reason.
 | Daily backups | Weekly is enough; menus change rarely |
 | Rejecting APKs whose minimum Android version is above 11 | Not needed |
 | A 10-character registration code | 8 characters suffice, given physical presence and the 7-day window |
+| Several repositories (server, GUI, TV app) | One repository: changes often span parts; the spec sits beside the code |
+| A Go web framework; an ORM | Standard `net/http` and hand-written SQL checked by sqlc |
+| Microsoft's MSAL library for sign-in | Its cache is in memory only (we would still store and encrypt its blob), it refreshes silently (the hourly role re-check needs an explicit refresh) and hides rejected vs unreachable; go-oidc + oauth2 instead |
+| An ICU case-insensitive collation, or Postgres `casefold()`, for unique names | A folding key computed in Go: one function for uniqueness and search, independent of the database's ICU version |
+| Naming image files by their hash | Files would be shared between slots, complicating deletion; UUID names, hash in the database |
+| Fluent UI, MUI or shadcn/ui for the GUI | Mantine covers the needed components, incl. dates and a dropzone |
+| A web font for the GUI | System font stack; covers Ң, Ө, Ү on Windows and macOS |
 
 ---
 
-## 15. Deferred to implementation
-- Repository layout, build tooling, CI, database migrations.
+## 16. Deferred to implementation
+Repository layout, tooling, CI, migrations, libraries, thumbnail format, file naming, log format,
+health checks, translation libraries and where the Entra credential is kept were decided in §14.
+Still open for the implementation stage:
 - Physical database schema.
 - History: resolving ids (a LEFT JOIN per `entity_type`, or a second lookup query); an optional
   structured `details` field; how current user names are known (e.g. a table of users seen at sign-in).
-- API design: paths, payloads, SSE event names, error codes, versioning scheme of the TV endpoints.
-- Folder layout and file naming in the images folder; thumbnail format.
-- Translation file formats and libraries (React; Android string resources).
-- Where the Entra client credential is kept (the secrets folder is the natural place).
+- API design (in the OpenAPI files, §14.1): paths, payloads, SSE event names, error codes, versioning
+  scheme of the TV endpoints.
+- Folder layout inside the images folder.
+- Translation file format of the TV app (Android string resources are the natural choice).
 - Exact backoff and jitter values within the agreed ranges; how often a failed renewal is retried.
-- How the APK build embeds its build date, the TV hostname and port, and the root CA certificate.
-- Health-check endpoints; log format.
-- Rate limiting and stream caps.
+- The deployment file's format for TV app builds (§14.5).
+- Rate limiting and stream caps (implementation of the agreed limits).
 - A `.gitattributes` file to pin line endings (the working copy is on Windows).
 - Whether GUI pages other than the Dashboard update live (only the Dashboard is specified).
 
 ---
 
-## 16. Open points
-None at the moment. New ones are listed here with a recommendation and referenced from the sections
-that depend on them as "→ O*n*".
+## 17. Open points
+Open points are listed here with a recommendation and referenced from the sections that depend on
+them as "→ O*n*".
+
+**O12 — Backup tool and destination** (§3.8, §13.2, §14.6). Set aside by the user on 2026-12-04.
+- Recommendation for the tool: **restic**. It encrypts and deduplicates (images rarely change, so weekly
+  backups stay small), and `--keep-weekly 8 --keep-monthly 12` is exactly the agreed schedule. Weekly run
+  from a systemd timer on the host: `pg_dump`, then restic backs up the dump with the images and secrets
+  folders. `deploy/` holds the script, the timer and the restore procedure.
+- Destination, to be chosen (cost, where the data may legally be stored, who controls access): another
+  machine over SFTP; S3-compatible storage (e.g. Backblaze B2, Hetzner Storage Box, Wasabi); or Azure
+  Blob Storage.
+- The agreed rules (§13.2) apply regardless: weekly, 8 weekly + 12 monthly copies, encrypted and
+  access-restricted, restore tested.
 
 O1–O11, found while compiling this specification, were all resolved on 2026-12-04 as recommended:
 O1 server chain checked by expiry only (§9.3, §9.4) · O2 re-key request moves to Pending when the old
