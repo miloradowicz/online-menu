@@ -192,7 +192,9 @@ The server needs at least:
   (impl.)), and the app role names `MenuManager` and `Admin`;
 - the app's **package name** and the **signing-certificate fingerprint** that uploaded APKs must have;
 - the trusted TV intermediate(s): two during a replacement (§9.1);
-- the paths of the images and secrets folders.
+- the paths of the images and secrets folders;
+- the registration limits per network address: requests per minute and open pending streams (default
+  20 each, §9.2).
 
 ### 3.8 Backups and retention
 - **Backup** = `pg_dump` + copies of the images and secrets folders.
@@ -255,7 +257,9 @@ The server needs at least:
 ### 4.3 Sign-in and sessions
 - **Flow**: the **Go server** runs the OpenID Connect authorization code flow with Entra.
 - Entra tokens (JWT ID and access tokens, refresh token) are **kept server-side**. The browser only
-  gets a **secure, HTTP-only, SameSite session cookie**.
+  gets a **secure, HTTP-only session cookie** with **SameSite=Lax** (not Strict: the return from the
+  Microsoft sign-in is a cross-site navigation, and with Strict the browser wouldn't send our cookies
+  on it, so sign-in would fail or loop). State-changing calls are still protected by the CSRF token.
 - **Session length: 7 days**, with **no inactivity sign-out**.
 - **Sessions are stored in the database**, so a server restart signs no one out. Entra **refresh tokens
   are stored encrypted**, with the key in the secrets folder.
@@ -268,7 +272,7 @@ The server needs at least:
 ### 4.4 Protection of the admin API
 - **Authorization is enforced by the server** on every admin API call (role checks). Hiding a button in
   the GUI is never the protection.
-- **CSRF**: the session cookie is SameSite, and every state-changing admin API call must carry a **CSRF
+- **CSRF**: the session cookie is SameSite=Lax, and every state-changing admin API call must carry a **CSRF
   token** known only to our GUI page. (The TV API uses client certificates and no cookies, so it needs
   no CSRF protection.)
 - **Security headers**: a Content-Security-Policy; the GUI may not be embedded in frames on other sites
@@ -773,7 +777,7 @@ re-check when they reconnect (§10.3).
 | `slot_unassigned` | TV | old slot → none |
 | `rotation_changed` | TV | e.g. 0° → 90° |
 | `language_changed` | TV | e.g. System default → Кыргызча |
-| `registered` | TV. References the request code; name, store and rotation are part of this entry. A slot set at registration is logged as `slot_assigned`, caused by `registered`. | — |
+| `registered` | TV. References the request code; name, store, rotation and language are part of this entry. A slot set at registration is logged as `slot_assigned`, caused by `registered`. | — |
 | `revoked` | TV, by an Admin; also when caused by a deletion | — |
 | `certificate_expired` | TV; by the System when the expiry date passes | — |
 | `certificate_renewed` | TV; by the System on automatic renewal | old certificate expiry → new certificate expiry |
@@ -876,6 +880,11 @@ TVs authenticate with **client certificates** (mutual TLS). The server runs the 
   **replaced** by a re-key; an open TLS session would otherwise outlive these events.
 - **Limits per network address**: the registration endpoint accepts **20 requests per minute**; at most
   **20 open pending streams**. The time endpoint is not counted.
+  - Both limits are **settings in the server configuration** (default 20). Raise them when stores reach
+    the internet through **one shared address** (central firewall, VPN): then all TVs count as one
+    address, e.g. at the first rollout or when TVs re-register after a database restore.
+  - A TV refused because of a limit treats it like a **network error**: it retries with the usual
+    backoff and keeps showing its code.
 
 ### 9.3 How the TV checks the server
 - The chain must be valid up to the **built-in root** and be **exactly** root → intermediate → server
@@ -1169,6 +1178,7 @@ certificate. Events are **notifications, not pointers to files**:
 | TV un-archived | clear the flag; resume normal behaviour (re-check, download the menu) |
 | certificate revoked (event or "revoked" answer) | stop; don't reconnect; wipe all data except the revoked flag; show the Register button (§11.9) |
 | "unknown" answer | wipe all data; register again automatically |
+| registration refused by a rate limit or stream cap | treat as a network error: retry with backoff; keep showing the code |
 | certificate expired (by fresh server time) | wipe all data; register again automatically |
 | app update available | after 0–10 min, download the APK; show "Update available" (§11.12) |
 
@@ -1592,6 +1602,8 @@ Used in the Register dialog and in TV edit.
 ### 12.14 Language selector
 - **Languages**: English, Russian and Kyrgyz, each listed under its own name: "English", "Русский",
   "Кыргызча".
+- **Fonts**: any web font the GUI uses must cover the Kyrgyz Cyrillic letters **Ң ң, Ө ө, Ү ү** (TVs
+  use Android's system fonts, which do).
 - **Where**:
   - **Login page**: centred **below the "Sign in with Microsoft" button**, in the lower half of the
     screen. The Not authorized page has it the same way, below Sign out.
@@ -1648,6 +1660,7 @@ Used in the Register dialog and in TV edit.
 5. Register the GUI app in Entra (single tenant) with the app roles `MenuManager` and `Admin`, assigned
    to the two groups.
 6. DNS for both hostnames; publish ports 443 and 8443 only; start the three containers.
+7. If the stores reach the internet through one shared address, raise the registration limits (§9.2).
 
 ---
 

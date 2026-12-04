@@ -187,7 +187,7 @@ image changes of slots and placeholders, pending requests and dismissed devices,
 | `slot_unassigned` | TV | old slot → none |
 | `rotation_changed` | TV | e.g. 0° → 90° |
 | `language_changed` | TV | e.g. System default → Кыргызча |
-| `registered` | TV (references the request code; name, store, rotation are part of this entry — a slot set at registration is logged as `slot_assigned`, caused by `registered`) | — |
+| `registered` | TV (references the request code; name, store, rotation and language are part of this entry — a slot set at registration is logged as `slot_assigned`, caused by `registered`) | — |
 | `revoked` | TV (by an Admin; also when caused by deletion) | — |
 | `certificate_expired` | TV (system, when the expiry date passes) | — |
 | `certificate_renewed` | TV (system, automatic renewal) | old cert expiry → new cert expiry |
@@ -670,7 +670,8 @@ Image-slots, History, App updates (Admin only).
 - **Security headers**: Content-Security-Policy; the GUI may not be embedded in frames on other sites
   (clickjacking).
 - **CSRF protection** (web GUI only — the TV API uses client certificates, no cookies): the session
-  cookie is **SameSite**, and every state-changing admin API call must carry a **CSRF token** known
+  cookie is **SameSite=Lax** (not Strict: the return from the Microsoft sign-in is a cross-site
+  navigation; with Strict the cookie isn't sent and sign-in fails or loops), and every state-changing admin API call must carry a **CSRF token** known
   only to our GUI page.
 - **Role re-check on each token refresh** (~hourly): role updated if changed; session ended if the
   user is in neither group.
@@ -779,6 +780,7 @@ Image-slots, History, App updates (Admin only).
   - **Remembered per browser** (not on the server, not per account): works before sign-in, survives
     sign-out and session expiry.
   - **Default** until a choice is made: the browser's language; unsupported → English.
+  - Any web font the GUI uses must cover the Kyrgyz letters **Ң ң, Ө ө, Ү ү**.
   - History content (names, descriptions, user names) isn't translated; action labels are.
 
 ## Tech stack & hosting (AGREED)
@@ -850,7 +852,11 @@ Image-slots, History, App updates (Admin only).
     still exists. (Can't be triggered by an attacker: only our server's answer causes it.)
   - The server **closes open connections** whose certificate has **expired**, been **revoked**, or
     been **replaced** by a re-key — an open TLS session would otherwise outlive those events.
-- The registration endpoint is **rate-limited to 20 requests per minute per network address**.
+- The registration endpoint is **rate-limited to 20 requests per minute per network address**, with
+  at most **20 open pending streams** per address. Both are **server config settings** (default 20):
+  raise them when stores share one outgoing address (central firewall / VPN — first rollout, or mass
+  re-registration after a database restore). A TV refused by a limit treats it like a network error:
+  retries with backoff, keeps showing its code.
 - TV ↔ server TLS uses a **separate private CA**; the TV app trusts only this CA: the **root CA
   certificate is built into the APK**, and the server presents its full chain (server → server
   intermediate → root).
