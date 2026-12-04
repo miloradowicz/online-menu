@@ -117,7 +117,7 @@ matrix. Below Android 11, the spec's minimum conflicts with the hardware: that c
 **Question**: can the TV app authenticate with a non-exportable Keystore key, check the server by our
 own rules, and keep an SSE stream open?
 
-- **P1.1 Go side** (no hardware needed): a mini CA (root; server intermediate, server-auth only,
+- **P1.1 Go side** (no hardware needed; **done 2026-12-04**, `poc/p1-mtls/`, all criteria pass): a mini CA (root; server intermediate, server-auth only,
   pathLen=0; TV intermediate, client-auth only, pathLen=0; server certificate). A TLS listener that
   accepts an optional client certificate and trusts two TV intermediates. A record check by
   fingerprint that answers "unknown" or "revoked". Certificate-request signing, a time endpoint, and
@@ -198,7 +198,7 @@ tests" are the table-driven tests built from SPEC §6.7.
 - **T0.2** Private GitHub repository `miloradowicz/online-menu`; `main` pushed. Direct commits to `main`, no
   branch protection (Q6). Done.
 - **T0.3** A GitHub Actions workflow skeleton; each part adds its job when it appears.
-- **T0.4** `poc/README.md` with the PoC rules (§3).
+- **T0.4** `poc/README.md` with the PoC rules (§3). Done.
 
 **Acceptance**
 - The repository is on GitHub and CI passes.

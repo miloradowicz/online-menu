@@ -1,0 +1,15 @@
+# Proofs of concept
+
+Each folder answers one question from `IMPLEMENTATION_PLAN.md` §3 before the main application relies on
+the answer.
+
+- **Not production code.** It is written to prove a point, with only the tests needed for that.
+- **One question per PoC**, with pass criteria in the plan. The result (pass, or what failed) is written
+  into `docs/SPEC.md` as a finding.
+- **A failure goes back to the user** for a decision before any milestone that depends on it.
+- Pieces that work well are **rewritten properly, with tests,** in their milestone, not copied over.
+- Generated keys and certificates stay out of Git (`.gitignore`).
+
+| Folder | PoC | Question |
+|---|---|---|
+| `p1-mtls/` | P1.1 — **passed** 2026-12-04 | Go side of mutual TLS: optional client certificate, two TV intermediates, record check, SSE heartbeats |
