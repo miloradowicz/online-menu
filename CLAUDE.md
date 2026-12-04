@@ -32,6 +32,8 @@ its franchise is derived from the store). Image-slots and placeholder sets belon
 - Dimensions are checked from the **file header before decoding** (a crafted file can't exhaust
   memory), on the **stored pixels**. Also rejected: JPEGs with a non-default **EXIF
   rotation**, **CMYK** JPEGs (often not decodable on Android), **animated** PNGs.
+- **PNGs with transparency** are accepted; transparent areas are shown as **black** on the TV and in
+  GUI previews / thumbnails.
 
 ## Placeholder (AGREED)
 - Placeholders are **entirely optional**. Each franchise can have up to **two placeholder sets**:
@@ -426,30 +428,31 @@ Certificate-based (mutual TLS, server-side CA).
   restarting server at once.
 - **Download jitter**: after "image changed" / "placeholder changed" the TV waits a random **0–60 s**
   before downloading; after "app update available" a random **0–10 min**.
-- After reconnecting, the TV re-checks its menu and placeholder **file hashes**, archived state, slot
-  archived state, display info and the **latest app version**,
-  and downloads what changed (covers events missed while disconnected).
+- After reconnecting, the TV re-checks its archived state, slot state, display info and the **latest
+  app version**, then runs the **conditional downloads** of its menu image and placeholder (covers
+  events missed while disconnected).
 
 ### Offline / caching
 - The TV caches the last downloaded **menu image** and **placeholder image** on the device and keeps
   showing the appropriate one while the server is unreachable, including after a reboot.
-- Both are updated the same way (SSE event + hash check on reconnect).
+- Both are updated the same way (SSE event + conditional download after the re-check on reconnect).
 
 ### Getting the image
 - **Re-check** (on every (re)connect and after every SSE notification): the TV asks for its state —
-  archived, slot state, the **SHA-256 hash of the exact menu file** it would be served (slot's current
-  version, its size class) or "none", the **hash of the exact placeholder file** or "none", display
-  info, latest app version. The server identifies the TV by its client certificate. SSE events are
-  **notifications**, not pointers to files.
+  archived, slot state, display info, latest app version (no image information). The server
+  identifies the TV by its client certificate. SSE events are **notifications**, not pointers to
+  files.
+- **Conditional download**: images are identified by the **SHA-256 hash** of the exact file (computed
+  once at upload). The TV asks for **"my menu image"** sending the hash of its cached file
+  (`If-None-Match`); the server refuses if the TV is archived, has no slot or its slot is archived;
+  otherwise it picks the TV's slot, current version and size class and answers **"not modified"**
+  (304) if the hash matches, else the file as uploaded with its hash (`ETag`). "Do I need a new file?"
+  and the download are one request — no race with an upload in between.
 - **Hashes, not version numbers**: versions are counted per slot / set and can coincide (slot A v3 →
-  slot B v3 would be missed). The server computes each file's hash once at upload. Version numbers
-  stay in the version register and the GUI.
-- If the hash differs from its cached file's (or it has none), the TV asks for **"my menu image"**; the
-  server refuses if the TV is archived, has no slot or its slot is archived; otherwise it picks the
-  TV's slot, current version and size class, and returns the file as uploaded, labelled with its hash.
-- The TV writes the download to a **temporary file**, **verifies its hash**, and swaps it in only when
-  complete and correct — a broken download never replaces a working menu. Failed downloads are
-  retried with the usual backoff.
+  slot B v3 would be missed). Version numbers stay in the version register and the GUI.
+- The TV writes the download to a **temporary file**, **verifies it against the hash the server sent**,
+  and swaps it in only when complete and correct — a broken download never replaces a working menu.
+  Failed downloads are retried with the usual backoff.
 - **While a replacement is on its way** (new version, another slot, changed placeholder), the TV
   **keeps showing the current image** until the replacement is complete. It drops an image at once
   only when nothing will replace it (slot unassigned, placeholder set removed), the TV moved to
@@ -674,7 +677,8 @@ Image-slots, History, App updates (Admin only).
   navigation; with Strict the cookie isn't sent and sign-in fails or loops), and every state-changing admin API call must carry a **CSRF token** known
   only to our GUI page.
 - **Role re-check on each token refresh** (~hourly): role updated if changed; session ended if the
-  user is in neither group.
+  user is in neither group. If the **refresh itself fails** (account disabled / deleted, token
+  revoked), the session **ends at once**.
 - The two Entra groups are mapped to Entra **app roles** ("MenuManager", "Admin"); the server reads
   the token's `roles` claim.
 - Tenant policies (e.g. Conditional Access) may still force earlier re-authentication.

@@ -182,7 +182,7 @@ Android TV ── TLS :8443, tv.example.com (private CA, client certificates) �
 - Image files are **never changed in place** (derived): every upload is a new file, versions reference
   files, and whole-set versions share files.
 - The server computes each image file's **SHA-256 hash** once at upload and stores it with the file. The
-  TV protocol identifies images by this hash (§10.3).
+  TV protocol identifies images by this hash (§10.4).
 - Folder layout and file naming inside the mounts: (impl.).
 
 ### 3.7 Server configuration (derived)
@@ -264,7 +264,8 @@ The server needs at least:
 - **Sessions are stored in the database**, so a server restart signs no one out. Entra **refresh tokens
   are stored encrypted**, with the key in the secrets folder.
 - **Role re-check on each token refresh** (about hourly): the role is updated if it changed; the
-  session ends if the user is in neither group any more.
+  session ends if the user is in neither group any more. If the **refresh itself fails** (account
+  disabled or deleted, refresh token revoked), the session **ends at once**.
 - Tenant policies (e.g. Conditional Access) may still force earlier re-authentication.
 - After sign-in the user lands on the Dashboard, or on the page they originally requested.
 - Sign-ins, sign-outs and access denials are **not** written to the history log.
@@ -654,6 +655,8 @@ re-check when they reconnect (§10.3).
   - JPEGs with a non-default **EXIF rotation**;
   - **CMYK** JPEGs (often not decodable on Android);
   - **animated** PNGs.
+- **PNGs with transparency** are accepted; transparent areas are shown as **black** on the TV (matching
+  the black bars) and in the GUI previews and thumbnails, so the preview matches the TV.
 - The GUI's image cards accept drag & drop; invalid files are rejected by these rules.
 
 ### 7.3 Slot images
@@ -723,7 +726,7 @@ re-check when they reconnect (§10.3).
   | 1280×800 | 1080p | any | 1080p (TV downscales, black bars) | no |
 
 - Placeholders use the same rule, from the set of the TV's orientation.
-- The server serves images **upright, as uploaded**, labelled with their **file hash** (§10.3). There is no
+- The server serves images **upright, as uploaded**, labelled with their **file hash** (§10.4). There is no
   server-side rotation or resizing.
 - The **TV rotates** the image to its rotation (0/90/180/270, received from the server), **scales** it
   to the screen and shows it full-screen. Panels that aren't exactly 16:9 get **black bars**: the image
@@ -1084,8 +1087,8 @@ A request whose Android ID belongs to an **active or archived** TV.
 | Time | none | The server time. Used when the main connection fails. |
 | Main stream (SSE) | required | Events (§10.2) and heartbeats. |
 | State (re-check) | required | §10.3 |
-| Menu image | required | The TV's current menu image, labelled with its file hash; refused if the TV is archived, has no slot, or its slot is archived. |
-| Placeholder image | required | The placeholder for the TV's orientation and size class, labelled with its file hash; never refused for slot reasons. |
+| Menu image | required | Conditional download (§10.4): the TV sends the hash it has; "not modified", or the TV's current menu image labelled with its file hash; refused if the TV is archived, has no slot, or its slot is archived. |
+| Placeholder image | required | Conditional download, like the menu image: the placeholder for the TV's orientation and size class, or "none"; never refused for slot reasons. |
 | Certificate renewal | required | New key / request → signed certificate (kept as the pending renewal). |
 | Reports | required | Menu visible / hidden; permissions (§10.7). |
 | APK | required | The latest app version (§11.12). |
@@ -1119,33 +1122,37 @@ certificate. Events are **notifications, not pointers to files**:
 - On **every (re)connect** and **after every SSE notification**, the TV asks for its state:
   - archived or not;
   - slot state (assigned / none / slot archived);
-  - **menu image**: the **SHA-256 hash of the exact file** the TV would be served (its slot's current
-    version, its size class), or "none";
-  - **placeholder**: the hash of the exact placeholder file it would be served, or "none";
   - display info;
   - latest app version.
 - The server identifies the TV by its client certificate.
-- The TV compares this with what it has and downloads what changed. This also covers events missed while
-  disconnected.
+- The re-check carries **no image information**: images are checked by **conditional download** (§10.4).
+- After every re-check the TV runs the conditional downloads for its menu image (if assigned) and its
+  placeholder. This also covers events missed while disconnected.
+
+### 10.4 Downloads (conditional)
+- Images are identified by the **SHA-256 hash** of the exact file (computed once at upload, §3.6).
+- **Menu image**: the TV asks for "my menu image" and sends the **hash of the file it has cached**
+  (HTTP `If-None-Match`), if any. The server refuses if the TV is archived, has no slot, or its slot is
+  archived. Otherwise it picks the TV's slot, the current version and the size class (§7.5), and:
+  - if that file's hash equals the TV's → **"not modified"** (HTTP 304, no body): the TV keeps its file;
+  - otherwise → the file as uploaded, labelled with **its hash** (HTTP `ETag`).
+- **Placeholder**: the same, through its own request; never refused for slot reasons. (derived) If the
+  franchise has no set for the TV's orientation, the answer is "none" and the TV drops its cached
+  placeholder.
+- The question "do I need a new file?" and the download are **one request**, answered at the same
+  moment: no race with an upload in between.
 - **Why hashes, not version numbers**: versions are counted per slot (and per placeholder set), so two
   slots can be at the same number: a TV moved from slot A v3 to slot B v3, or to another franchise's
   placeholder, would wrongly keep its image. A file hash identifies the exact file. It also covers a
   changed size class after a re-key, and avoids downloads when only a size the TV doesn't use changed,
   or when the same file returns (rollback, the same image in another slot). Version numbers stay in the
   version register and the GUI.
-
-### 10.4 Downloads
-- **Menu image**: if the hash differs from its cached file's (or it has none), the TV asks for "my menu image". The
-  server refuses if the TV is archived, has no slot, or its slot is archived. Otherwise it picks the TV's
-  slot, the current version and the size class (§7.5), and returns the file as uploaded, labelled with
-  its hash.
-- **Placeholder**: the same, through its own request; never refused for slot reasons. (derived) If the
-  franchise has no set for the TV's orientation, the answer is "none" and the TV drops its cached
-  placeholder.
 - The TV writes every download to a **temporary file** and swaps it in only when complete: a broken
   download never replaces a working menu. Before the swap, the TV computes the file's hash and checks it
-  against the expected one: a truncated or corrupted download is discarded and retried. Failed downloads
-  are retried with the usual backoff.
+  against the **hash the server sent with the file**: a truncated or corrupted download is discarded and
+  retried. Failed downloads are retried with the usual backoff.
+- Cost: on every reconnect and image / placeholder event, each TV makes these two small requests even
+  when nothing changed; a "not modified" answer is a few hundred bytes.
 - **While a replacement is on its way** (new version, another slot, changed placeholder), the TV **keeps
   showing the current image** until the replacement is complete. It drops an image at once only when
   keeping it would be wrong:
@@ -1167,7 +1174,7 @@ certificate. Events are **notifications, not pointers to files**:
 ### 10.6 How the TV reacts
 | Event / re-check result | TV reaction |
 |---|---|
-| image changed | re-check; if the menu hash differs, after 0–60 s download the new file; swap it in when complete and verified |
+| image changed | re-check; after 0–60 s, conditional download of the menu image; swap a new file in when complete and verified |
 | assignment changed → new slot | download the new slot's image; keep showing the current image until the new one is complete |
 | assignment changed → none | assignment state "none"; show the placeholder with "No menu assigned"; (derived) drop the cached menu image |
 | display info changed | store the new display info; re-render (rotation within an orientation: re-render the cached image, no download) |
@@ -1254,8 +1261,8 @@ Bringing a screen to the front needs "Display over other apps"; a foreground ser
 
 - All of this survives reboots.
 - **Offline**: while the server is unreachable, the TV keeps showing the right cached image (menu or
-  placeholder), also after a reboot. Both caches are updated the same way: SSE event, or the hash
-  check on reconnect.
+  placeholder), also after a reboot. Both caches are updated the same way: SSE event, or the
+  conditional download after the re-check on reconnect.
 - "Dismissed" is **not** persisted: the TV retries on its next app start.
 - "Slot archived" is kept in the assignment state; there is no separate flag.
 
@@ -1694,7 +1701,7 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | Dashboard: missing placeholder | Franchise has TVs of an orientation without a set | Only while an active TV has no slot or an archived slot and there is no set for its orientation |
 | GUI language | Follows the browser's language; English and Russian | Selectable on the login page and in the top bar, applied immediately, remembered per browser; browser language is the default. Kyrgyz added (GUI and TV app) |
 | TV app language | Follows the TV's system language only | Per-TV language setting in the GUI ("System default" keeps the old behaviour), sent with the display info |
-| TV image identity in the protocol | Version numbers | SHA-256 hash of the exact file (versions are per slot and can coincide) |
+| TV image identity in the protocol | Version numbers | SHA-256 hash of the exact file, checked by conditional download (TV sends its hash; "not modified" or the new file) — versions are per slot and can coincide |
 | Created / updated | Fields on slots only | "Created" and "Last changed" on all detail pages, read from the history log |
 | Thumbnails | History thumbnails only | One per uploaded file, made at upload; used for history entries and as GUI previews |
 
@@ -1728,6 +1735,9 @@ Don't propose these again without a new reason.
 | A separate time endpoint with a Let's Encrypt certificate | Doesn't fix the clock problem (its dates would be checked against the TV's clock or the lagging time); Let's Encrypt validation needs port 443; old TVs' root stores drift. Ignoring "not before" fixes it instead |
 | Backdating "not before" on server certificates and intermediates | Fragile, easy to forget |
 | One rollback history entry per changed size | Clutters the log; one entry with the restored 1080p thumbnail |
+| Image hashes in the re-check response | Conditional download instead: one request, no race with an upload |
+| Rejecting PNGs with transparency | Accepted; transparent areas shown as black |
+| A "restart the app on the TV" note in the Un-dismiss confirmation | Not wanted |
 | A 10-character registration code | 8 characters suffice, given physical presence and the 7-day window |
 
 ---
