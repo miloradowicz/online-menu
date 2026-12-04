@@ -195,7 +195,8 @@ tests" are the table-driven tests built from SPEC §6.7.
 - **T0.1** `.gitattributes`: LF line endings, binary for images, APKs and keystores. Root `.gitignore`:
   secrets, keys, `.env`, OS and editor files; each part (`server/`, `web/`, `tv/`) adds its own
   `.gitignore` when it is created. A README with the folder layout and a pointer to the spec.
-- **T0.2** A private GitHub repository; push `main`. Owner and branch protection per Q6 (open).
+- **T0.2** Private GitHub repository `miloradowicz/online-menu`; `main` pushed. Direct commits to `main`, no
+  branch protection (Q6). Done.
 - **T0.3** A GitHub Actions workflow skeleton; each part adds its job when it appears.
 - **T0.4** `poc/README.md` with the PoC rules (§3).
 
@@ -438,9 +439,9 @@ P1's target.
 | Q4 | Russian and Kyrgyz texts? | **Claude drafts, a native speaker reviews** | SPEC §11.13 |
 | Q5 | Slim `CLAUDE.md`? | **Yes** | Done: `CLAUDE.md` is a working guide; SPEC is the only full record |
 | Q7 | Defaults in §1.3? | **Yes** | Recorded in SPEC §1.3, §5.1, §9.2, §12.1 |
+| Q6 | GitHub owner; pull requests or direct commits? | **`miloradowicz/online-menu`, private; direct commits to `main`** (single developer) | T0.2 done; no branch protection; CI runs on every push |
 
 ### Open
 | # | Question | Why it matters |
 |---|---|---|
-| Q6 | GitHub: which account or organisation owns the repository, and do you want **pull requests with green CI** into `main`, or direct commits? | T0.2 |
 | Q8 | What does the TV sample report as its Android version (Settings → About, or P0 finds out)? | Below Android 11 the spec's minimum conflicts with the hardware |
