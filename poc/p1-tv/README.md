@@ -24,6 +24,14 @@ built in; rebuild after either changes.
 | Stream on/off | SSE with a 75 s dead-connection timeout and reconnect backoff; counts heartbeats, failures and connected time |
 | Overlay settings / Install settings | Opens the two permission screens |
 | Send report | Diagnostics, stream statistics and the log to `/poc/report` (saved under `../p1-mtls/pki/reports/`) |
+| Update app | Asks `/poc/apk/version`; if the server's build is newer, downloads `/poc/apk`, checks its SHA-256 and installs it through PackageInstaller. The first update after a USB install asks for confirmation, later ones are silent; the app restarts itself |
+| Resolution test | PoC P5: a full-screen test pattern in a normal view (mode 1), then on a SurfaceView with a buffer of the panel's size behind the window (2) and on top of it (2b). OK or ► next mode, ◄ previous, Back leaves |
+| Clear log | Empties the log |
+
+The log is kept in a file, so it survives the app being closed, killed or updated. It also records why the
+previous process ended (crash, killed by the system, update), any crash's stack trace, every change of the
+TV's network (down, back with its address, gateway and whether internet was confirmed), and each stream
+reconnect with how long the TV was without a stream.
 
 The server is checked by the custom trust manager (`Tls.kt`): exactly root → server intermediate → server
 certificate, the intermediate's server-only role, and expiry only, against the last known server time.
@@ -42,5 +50,19 @@ Server options in brackets, run from `../p1-mtls` with `p1mtls -hosts <PC addres
    `-leaf-start -2h -leaf-validity 1h` (expired) → rejected;
    `-chain four` → rejected; `-chain tv-intermediate` → rejected.
 7. TV clock set to 2020, then 2035 (TV settings) → still connects.
-8. Clear the app's data (TV settings → Apps) → the key is gone (Diagnostics: "TV key: none").
-9. Stream left on for 24 h → **Send report**.
+8. Clear the app's data (TV settings → Apps) → the key is gone (Diagnostics: "TV key: none"). The sample
+   has no "clear data": uninstall and reinstall instead.
+9. Stream left on for 24 h, through the network's nightly reboot (04:00) → **Send report**. The stream must
+   be back within minutes of the network.
+
+## Resolution test (P5)
+First look in the TV's display settings for a "UI resolution" or "screen resolution" option, separate
+from the output mode, and note it. Then **Resolution test**, in each mode from about 1 m and close up:
+- **1-px lines and checkerboard**: even and crisp = full resolution; uneven stripes (every other line
+  thicker) = scaled up from 720p; grey or moiré = drawn at full size but scaled down and up again.
+- **Menu text**: the smallest line still readable.
+- **Thin circles**: smooth, or with moiré patterns.
+- **The frame at the edge**: all four sides visible, or the image is cropped.
+
+Mode 1 is the baseline (720p on the sample). P5 passes if mode 2 or 2b looks clearly sharper than
+mode 1; if neither does, the next step is the video layer (`IMPLEMENTATION_PLAN.md`, P5).

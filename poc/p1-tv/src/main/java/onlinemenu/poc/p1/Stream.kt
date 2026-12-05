@@ -27,6 +27,7 @@ class Stream(private val log: (String) -> Unit, private val changed: () -> Unit)
         private set
     private var startedAt = 0L
     private var openedAt = 0L // when the current connection opened; 0 = not connected
+    private var droppedAt = 0L // when the last connection ended while running; 0 = none since it opened
     private var connectedTotal = 0L
     private var heartbeats = 0
     private var failures = 0
@@ -47,6 +48,7 @@ class Stream(private val log: (String) -> Unit, private val changed: () -> Unit)
 
     fun stop() {
         running = false
+        droppedAt = 0
         main.removeCallbacksAndMessages(null)
         source?.cancel()
         source = null
@@ -60,9 +62,11 @@ class Stream(private val log: (String) -> Unit, private val changed: () -> Unit)
             override fun onOpen(eventSource: EventSource, response: Response) {
                 main.post {
                     if (eventSource !== source) return@post
+                    val back = if (droppedAt != 0L) " after %.1f s without a stream, %d attempt(s)".format((now() - droppedAt) / 1000.0, attempt) else ""
                     attempt = 0
+                    droppedAt = 0
                     openedAt = now()
-                    log("Stream open (${response.protocol})")
+                    log("Stream open (${response.protocol})$back")
                     changed()
                 }
             }
@@ -138,6 +142,7 @@ class Stream(private val log: (String) -> Unit, private val changed: () -> Unit)
         if (openedAt != 0L) {
             connectedTotal += now() - openedAt
             openedAt = 0
+            if (running) droppedAt = now()
         }
         changed()
     }

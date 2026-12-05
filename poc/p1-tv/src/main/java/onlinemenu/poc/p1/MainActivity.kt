@@ -42,6 +42,7 @@ class MainActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var scroll: ScrollView
     private lateinit var stream: Stream
+    private lateinit var netWatch: NetWatch
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,11 +63,13 @@ class MainActivity : Activity() {
         log("Started by: ${if (byUpdate) "the update receiver (restart after update worked)" else "launcher, recents or another app"}")
         log(runCatching { exitReasons(this) }.getOrElse { "Exit reasons: ${describe(it)}" })
         log(diagnostics(this))
+        netWatch = NetWatch(this, ::log).also { it.start() }
         tick()
     }
 
     override fun onDestroy() {
         AppLog.sink = null
+        netWatch.stop()
         stream.stop()
         main.removeCallbacksAndMessages(null)
         super.onDestroy()
@@ -86,6 +89,7 @@ class MainActivity : Activity() {
                 "Check state" to ::checkState,
                 "Time" to ::checkTime,
                 "Delete key" to ::deleteKey,
+                "Resolution test" to { startActivity(Intent(this, ResolutionActivity::class.java)) },
             ),
             listOf(
                 "Stream on/off" to { if (stream.running) stream.stop() else stream.start(); updateStatus() },

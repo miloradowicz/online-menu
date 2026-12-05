@@ -142,7 +142,7 @@ The findings go into the spec as one batch when P1 is complete.
   of the server becoming reachable again. The run doesn't count.
 - The server log now records every connection and request, why each stream ended, how long a TV was
   away, a warning when a TV isn't back within 2 minutes, and a warning when the server's own address
-  disappears. The 24 h run restarted 2026-12-05 09:54.
+  disappears. The 24 h run is postponed to later on 2026-12-05.
 - Store networks reboot nightly too (about 04:00), so this is a criterion for every TV, below and in
   P2 and P4, and a finding for the spec batch.
 
@@ -177,6 +177,10 @@ checkerboard, small text) in turn:
    frame (MediaCodec) and decoded to a surface, which Amlogic chips show at the panel's resolution.
    Rotation for portrait TVs happens before encoding.
 
+**Status (2026-12-05)**: modes 1 and 2 built into the P1 app (poc/p1-tv/, "Resolution test"), with a
+variant 2b: the SurfaceView on top of the window instead of behind it, since that may put it on another
+hardware layer. Not yet run.
+
 Judged by eye on the TV (no screenshots without adb): at real 1080p the lines are crisp and even;
 scaled from 720p they blur or form stripes.
 
@@ -198,7 +202,10 @@ Checked on each model, recorded as a matrix:
   15-minute timer. On Android 15 this checks R3. If it fails, try the known workaround (briefly showing
   an overlay window) and bring the result to you.
 - The resolution the app can draw at, compared with the physical panel (e.g. on a 4K TV).
-- A newer APK installs through PackageInstaller after OK on the remote, and the app restarts.
+- A newer APK installs through PackageInstaller without anyone pressing a button (SPEC §11.12), and the
+  app restarts by itself. Recorded per model: is the first update after sideloading silent, and does a
+  one-time self-reinstall during setup make the later ones silent (O14)? On Android 11 the
+  confirmation path (note, OK) works.
 - The "Install unknown apps" grant flow works.
 - The Android ID survives a reinstall signed with the same key.
 - The screen stays on (no screensaver) while the menu is shown.
@@ -337,6 +344,11 @@ tests" are the table-driven tests built from SPEC §6.7.
 - **T5.5** Size-class selection (SPEC §7.5) as a pure function, unit-tested against the spec's examples.
 - **T5.6** GUI: slot list and detail pages (Images, Versions, History tabs), drag-and-drop with browser
   pre-checks and upload progress, rollback and remove warnings, and the franchise's Placeholder tab.
+- **T5.7** Menu update plans (SPEC §5.11, §6.8): the plan entity with the default menu plan, schedules
+  (at once, one-off, recurring) entered in the viewer's time zone, stored and executed in UTC, plans on franchises and slots, live and
+  pending versions, the release job (every minute, catching up after an outage), Release now / Discard
+  pending, the discard rules, deletion with a replacement, one-off plans deleted after running. GUI: Update plans page, plan
+  pickers, pending state on slot pages and the Placeholder tab. Op-reference tests.
 
 **Acceptance**
 - Every rule of SPEC §7.2 is covered by crafted-file tests.
@@ -373,7 +385,9 @@ tests" are the table-driven tests built from SPEC §6.7.
   permissions, screen state, app version) compared on the server.
 - **T7.4** TV operations: rename, description, move, rotation (same and other orientation), language,
   assign and unassign, archive, un-archive, revoke, delete (archived and expired), re-key / Replace
-  certificate (disabled while connected). Op-reference tests **with events**.
+  certificate (disabled while connected). The TV's menu plan: pending slot changes released at its
+  plan's time, and the discard rules for moves, rotation, archive and revocation. Op-reference tests
+  **with events**, including events sent at a release.
 - **T7.5** The TV effects left pending in M3 and M5: store archive cascade, moves unassigning slots, slot
   delete blocked by active TVs, placeholder events.
 - **T7.6** Renewal (pending renewal, replacement after first use, lost replies), the expiry scheduler,
@@ -419,7 +433,14 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - **T10.1** Verify the Avast libraries (R7); otherwise switch to `apksigner`.
 - **T10.2** APK upload: package name, signing key, higher version, ≤ 200 MB; history entry; event.
 - **T10.3** GUI App updates page (versions, TV counts).
-- **T10.4** TV: APK download with jitter and hash check, "Update available" note, install on OK.
+- **T10.4** TV: APK download with jitter and hash check, automatic silent installation as soon as it is
+  verified, restart after the update; the "Update available" note and OK only where Android insists on
+  a confirmation.
+- **T10.6** App update plans (SPEC §11.12): admin-only plans with the default app plan, required on
+  every TV (also set for several at once),
+  the latest version released per TV, the re-check's "update available: yes / no" (the server compares
+  with the reported version), the release job sending "app update available", Needs attention
+  counted from the release.
 - **T10.5** Release checklist for hand signing (R10).
 
 **Acceptance**

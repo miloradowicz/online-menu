@@ -52,7 +52,7 @@ Docker Compose with Caddy, GitHub Actions + GHCR. Line endings LF.
 | 3 | Architecture, containers, network, storage (bind mounts), server config, backups, certificate journal |
 | 4 | Users, roles (Entra, P1 tenant), permissions table, sign-in and sessions, CSRF and headers |
 | 5 | Domain model: entity rules (UUIDs, names, lengths), each entity's fields |
-| 6 | Archive, delete, move, assign; **§6.7 operation reference** (who, requires, history, events) |
+| 6 | Archive, delete, move, assign; **§6.7 operation reference** (who, requires, history, events); §6.8 update plans (pending changes, releases) |
 | 7 | Image sizes, upload validation, slots, placeholder sets, size classes and serving, thumbnails |
 | 8 | History log: actions, entry fields, cascades, snapshot references, viewing |
 | 9 | Private CA, TV-listener TLS, server checks, server time, registration, Android ID, re-key, dismissal, renewal, expiry, revocation, threat model |

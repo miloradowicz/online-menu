@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Design complete. Implementation planned in `IMPLEMENTATION_PLAN.md`; code only for tasks the user has approved. |
-| **Date** | 2026-12-04 |
+| **Status** | Design complete except the open point in §17 (O12). Implementation planned in `IMPLEMENTATION_PLAN.md`; code only for tasks the user has approved. |
+| **Date** | 2026-12-05 |
 | **Working guide** | `CLAUDE.md` (auto-loaded): rules, layout and a map of this file. Until 2026-12-04 it was a condensed copy of this spec; this file is now the **only full record**. |
 | **This file** | The complete specification for the implementation stage. It stands in for the design discussion itself, which is no longer available. |
 
@@ -42,8 +42,8 @@
 ### 1.1 What the system does
 Digital menu boards. Stores show their menus on Android TVs. Each menu is a **single static picture**
 shown full-screen. Managers upload the pictures in a web GUI, keep them in **image-slots**, and assign
-a slot to each TV. Changes are pushed to the TVs right away. There is **no scheduling**: a slot shows one
-fixed set of images until someone changes it by hand.
+a slot to each TV. Changes are pushed to the TVs when they **go live**: at once, or at the time set by
+an **update plan** (§6.8). App updates reach the TVs the same way.
 
 ### 1.2 Parts
 | Part | Responsibility | Technology |
@@ -70,7 +70,8 @@ name is **"Online Menu"** (GUI app name and the TV app's label); the TV app gets
   is making thumbnails.
 - **Machines use certificates, people use Microsoft accounts.** TVs authenticate with client
   certificates from a private CA; GUI users sign in with Microsoft Entra ID.
-- **Two-stage deletion.** Archive first, then delete. Archived entities are frozen.
+- **Two-stage deletion.** Archive first, then delete. Archived entities are frozen. (Exception: update
+  plans are settings, not content; they are deleted directly, §5.11.)
 - **Nothing is forgotten.** The history log uses snapshot references and, like old image versions and
   thumbnails, is kept forever.
 - **Neutral texts on TVs.** Customers see "No menu assigned", never internal terms like "slot".
@@ -93,6 +94,11 @@ name is **"Online Menu"** (GUI app name and the TV app's label); the TV app gets
 | **Placeholder set** | Optional per-franchise, per-orientation set of images shown when a TV has no menu to show (§7.4). |
 | **Version register** | Per slot and per placeholder set: the list of whole-set versions, used for rollback. Separate from the history log. |
 | **Version** | One whole-set snapshot: which file is used for each size. |
+| **Update plan** | A named schedule that decides **when** changes go live (§5.11, §6.8). **Menu update plans** govern image changes of slots and placeholder sets and slot changes of TVs; **app update plans** govern when TVs get a new app version. |
+| **Schedule** | Of an update plan: **at once**, **one-off** (one date and time) or **recurring** (weekdays and times of day). |
+| **Default plans** | The **default menu plan**, which every franchise and TV starts on, and the **default app plan**, which every TV starts on. Editable; never deleted; at once or recurring only. |
+| **Live / pending** | Live: what TVs are served now. Pending: a change made under a plan that hasn't gone live yet. |
+| **Release** | A pending change going live, at its plan's next time, or at once with **Release now**. |
 | **History log** | The unified record of changes to all entities (§8). |
 | **Snapshot reference** | An id plus the name at the time, stored in a history entry so the entry survives deletion. |
 | **Cascade** | An effect on other entities caused by one action. Logged as one entry per affected entity, linked by `caused_by_entry_id`. |
@@ -209,6 +215,12 @@ The server needs at least:
 - the registration limits per network address: requests per minute and open pending streams (default
   20 each, §9.2), and the time endpoint's limit (default 60 per minute).
 
+**Time zones** (agreed 2026-12-05): no time zone setting. All times are **stored in UTC** and converted
+to a local time zone wherever needed. A time a viewer **enters** is in their local time zone and is
+converted to UTC; it is **shown** to each viewer in theirs (§12.1); the server **executes** it at that
+UTC moment, which its own clock may show in another zone. Example: "daily 06:00" entered at UTC+6 is
+stored as 00:00 UTC and runs at 00:00 UTC, i.e. 09:00 on a server at UTC+9.
+
 ### 3.8 Backups and retention
 - **Backup** = `pg_dump` + copies of the images and secrets folders, **weekly**, automated (§13.2). Backup tool and destination → O12.
 - Backups contain the **TV intermediate key**, so they must be **encrypted and access-restricted**.
@@ -257,13 +269,15 @@ The server needs at least:
 | TVs: edit store, rotation, language, name, description | ✓ | ✓ |
 | Assign / unassign a slot on a TV | ✓ | ✓ |
 | Move a store (→ franchise), slot (→ franchise) or TV (→ store) | ✓ | ✓ |
+| Menu update plans: create, edit, delete; set a franchise's, slot's or TV's menu plan; Release now / Discard pending | ✓ | ✓ |
+| App update plans: create, edit, delete; set a TV's app plan | — | ✓ |
 | Archive / un-archive anything (franchises, stores, TVs, slots) | ✓ | ✓ |
 | Pending TVs: dismiss (reject) | ✓ | ✓ |
 | TVs: replace certificate (approve a re-key request) | ✓ | ✓ |
 | App updates: upload APK | — | ✓ |
 | Dismissed TVs: un-dismiss | — | ✓ |
 | TVs: revoke certificate | — | ✓ |
-| Delete anything (franchises, stores, TVs, slots) | — | ✓ |
+| Delete anything (franchises, stores, TVs, slots). Exception: menu update plans, deleted by managers too (above) | — | ✓ |
 
 - **Revoke** applies to active TVs. An archived TV is frozen; an Admin deleting it revokes it
   (derived from §6.2 and §6.4).
@@ -303,7 +317,7 @@ The logical model. The physical schema is an implementation decision (§16).
 
 ### 5.1 Rules for all entities
 - **All entity IDs are UUIDs**, never reused. History snapshot references depend on this.
-- Franchise, store, image-slot and TV each have a **`name`** (required) and an optional
+- Franchise, store, image-slot, TV and update plan each have a **`name`** (required) and an optional
   **`description`**.
 - **Lengths**: names 1–100 characters, trimmed, no control characters; descriptions up to 2,000
   characters (agreed 2026-12-04).
@@ -316,6 +330,7 @@ The logical model. The physical schema is an implementation decision (§16).
   | Store | its franchise | active, archived | — |
   | Image-slot | its franchise | active, archived | — |
   | TV | its store | active, archived | revoked, expired |
+  | Update plan | plans of its kind (menu / app) | all (plans have no status) | — |
 
 - Uniqueness is checked on create, rename, move, registration, and un-archive with a new parent. On a
   clash, the **Move** and **Un-archive** dialogs let the user change the name in the same step (logged
@@ -329,6 +344,7 @@ The logical model. The physical schema is an implementation decision (§16).
 |---|---|
 | id | UUID |
 | name, description | name unique across all franchises |
+| menu plan | **required**; the default menu plan when created (§5.11). Governs its placeholder sets and its slots without a plan of their own |
 | status | active \| archived |
 | revision | optimistic locking |
 
@@ -352,19 +368,25 @@ Owns its stores, its image-slots and up to two placeholder sets (landscape, port
 | description | optional |
 | orientation | landscape \| portrait. **Locked at creation**, can never be changed. |
 | status | active \| archived |
-| version | the current entry of its version register; bumped on every image change (upload, replace, remove, rollback) |
+| version | the newest entry of its version register; bumped on every image change (upload, replace, remove, rollback) |
+| live version | the version TVs are served; behind `version` while a change is pending (§6.8) |
+| menu plan | optional; without one, the franchise's plan applies |
 | revision | optimistic locking |
 
 - Holds images in **its own orientation only**, one per size: **1080p required** (from creation on),
   768p and 720p optional (§7.1).
-- No scheduling: one fixed set of images, changed by hand.
+- Image changes go live when its update plan releases them: at once, or at the plan's next time (§6.8).
 
 ### 5.5 Version register (slots and placeholder sets)
 - One register per slot and one per placeholder set. **Separate from the history log.**
 - Every upload, replace, remove or rollback creates a **version**: the file for each size present
   (a whole-set snapshot), date, user.
-- The slot's `version` (or the set's current version) points to the current entry.
-- **Rollback** to any earlier version creates a new version with that version's set of files.
+- The slot's `version` (or the set's version) points to the newest entry, its **live version**
+  to the one TVs are served. They differ while a change is pending (§6.8); versions that never went
+  live stay in the register (marked "discarded" if they were discarded).
+- **Rollback** to any earlier version creates a new version with that version's set of files. That
+  includes versions that never went live (discarded, or superseded while pending); the Versions tab
+  marks them as such (agreed 2026-12-05).
 - Old files are kept so versions can reference them: a slot's until the slot is deleted; a placeholder
   set's until the franchise is deleted (also after the set is removed).
 - Removing a whole placeholder set creates an **empty-set version** (§7.4).
@@ -386,7 +408,10 @@ Owns its stores, its image-slots and up to two placeholder sets (landscape, port
 | franchise | not stored: the store's franchise |
 | rotation | 0° / 90° / 180° / 270°; set by a manager or admin |
 | language | System default \| English \| Русский \| Кыргызча; default "System default"; set by a manager or admin (§11.13) |
-| slot | optional; when it can be set and when it is cleared: §6.6 |
+| slot | optional; when it can be set and when it is cleared: §6.6. The **live** slot, the one the TV is served |
+| pending slot change | a new slot or "none", waiting for its menu plan's release (§6.8) |
+| menu plan | **required**; the default menu plan at registration. Governs when its slot changes go live |
+| app plan | **required**; the default app plan at registration; set by Admins. Governs when new app versions are released to it (§11.12) |
 | status | active \| archived \| revoked \| expired |
 | resolution | the resolution the app can draw at, reported by the TV at registration and with every re-check; read-only |
 | Android ID | from the registration request |
@@ -426,20 +451,47 @@ Android ID (identifies the device), device model (for display), code, date, dism
 Version (Android version code decides "higher", derived), version name, upload date, uploaded by, file
 (≤ 200 MB). The App updates page shows how many TVs run each version.
 
-### 5.11 Session
+### 5.11 Update plan
+Two kinds with the same fields: **menu update plans** (managers and admins) and **app update plans**
+(Admins only). Agreed 2026-12-05.
+
+| Field | Notes |
+|---|---|
+| id | UUID |
+| kind | menu \| app |
+| name, description | name unique among plans of its kind |
+| schedule | **at once**; **one-off**: one date and time, in the future when set; or **recurring**: weekdays and one or more times of day. Entered in the viewer's local time zone, **stored in UTC**, executed at that UTC moment, shown to each viewer in their local time zone (§3.7, §12.1). For a recurring plan the conversion can shift the weekday (Monday 02:00 at UTC+6 = Sunday 20:00 UTC) |
+| revision | optimistic locking |
+
+- **Default plans**: one per kind, created with the system, schedule **at once** to begin with: the
+  **default menu plan** (every franchise and TV starts on it) and the **default app plan** (every TV
+  starts on it). Their name, description and schedule can be edited, but the schedule can only be **at
+  once or recurring**. They can **never be deleted**.
+- Plans are **global**, not per franchise.
+- **No archiving**: a plan exists or is deleted (agreed 2026-12-05; the one exception to "archive
+  first, then delete", §1.4). Its history survives through snapshot references (§8.5).
+- **Deleting a plan that is in use** is allowed. The delete dialog names a **replacement** of the same
+  kind (the default plan preselected) for the franchises and TVs that use it; slots that use it go back
+  to their franchise's plan. Pending changes then follow the plan that applies (§6.8); the dialog says
+  how many go live at once because of that.
+- A **one-off** plan is **deleted automatically** by the System once it has run; what used it moves to
+  the default plan of its kind (slots: back to their franchise's plan).
+
+### 5.12 Session
 Session ID (the cookie), Entra object ID and display name, current role, expiry (7 days), encrypted
 refresh token, CSRF token, time of the last role check (derived).
 
-### 5.12 History entry
+### 5.13 History entry
 See §8.3.
 
-### 5.13 Status overview
+### 5.14 Status overview
 | Entity | Statuses | Transitions |
 |---|---|---|
 | Franchise, store, slot | active, archived | created → active ⇄ archived → deleted (Admin) |
 | TV | active, archived, revoked, expired | registered → active ⇄ archived. Active → revoked (Admin revokes). Archived → revoked (Admin deletes it, or its store or franchise is deleted). Active or archived → expired (certificate expiry passes). Revoked → deleted automatically when the latest certificate issued to it expires. Expired → deleted (Admin, or together with its store). |
 | Registration request | open, approved, dismissed, expired, replaced | §9.5–§9.9 |
 | Dismissed device | dismissed | → un-dismissed (Admin) |
+| Update plan | — (no status) | created → deleted (users moved to a replacement). One-off plans are deleted automatically after they run. The two default plans are never deleted |
 
 ---
 
@@ -484,7 +536,8 @@ See §8.3.
 - An un-archived TV whose slot was deleted in the meantime shows "No menu assigned".
 
 ### 6.4 Deletion
-- **Admin only.** **Two-stage**: only archived entities can be deleted.
+- **Admin only.** **Two-stage**: only archived entities can be deleted. (Update plans are the exception
+  to both: deleted directly, menu plans also by managers, §5.11.)
   - Exception: **expired TVs** can be deleted directly (they can't be archived).
   - **Revoked TVs** have no Delete button: they are deleted **automatically** once the latest
     certificate issued to them has expired.
@@ -545,7 +598,7 @@ slot picker offers only active slots of the TV's franchise matching its orientat
 
 | Trigger | Logged as |
 |---|---|
-| Manual **Unassign** | `slot_unassigned` |
+| Manual **Unassign** (goes live per the TV's menu plan, §6.8) | `slot_unassigned` |
 | TV moved to another store (incl. un-archive into another store) | `slot_unassigned`, caused by the TV's `moved` (derived link) |
 | TV rotation changed **across** orientations (0°/180° ↔ 90°/270°) | `slot_unassigned`, caused by `rotation_changed` (derived link) |
 | Store moved to another franchise (incl. un-archive into another franchise) | one `slot_unassigned` per TV, caused by the store's `moved` |
@@ -570,12 +623,18 @@ One row per operation: who may do it, what it requires, what it logs, and which 
 In the history column, "→" means "plus, caused by it". TVs that are offline catch up through their
 re-check when they reconnect (§10.3).
 
+**Update plans** (§6.8): image changes of slots and placeholder sets, and slot changes made by hand on a
+TV (assign, change, unassign), go live when their plan releases them. Their history entries are written
+when the change is made; their events go to the TVs **when the change goes live**. With a plan set to
+"at once" that is immediately, as before.
+
 **Franchise**
 | Operation | Who | Requires | History | Events to TVs |
 |---|---|---|---|---|
-| Create | M/A | unique name | `created` | — |
+| Create | M/A | unique name; menu plan (the default menu plan preselected) | `created` | — |
 | Rename | M/A | active; unique name | `renamed` | display info changed → all TVs in its stores |
 | Edit description | M/A | active | `description_changed` | — |
+| Change menu plan | M/A | active | `plan_changed` (old plan → new plan) | — (pending changes follow the new plan, §6.8) |
 | Archive | M/A | active; warns if it has active stores, slots or TVs | `archived` | — |
 | Un-archive | M/A | archived | `unarchived` | — |
 | Delete | Admin | archived; all stores, slots and TVs archived (revoked / expired TVs don't block) | `deleted` → each store and slot `deleted`; TVs as in "Store → Delete" | certificate revoked → TVs revoked by it |
@@ -594,8 +653,9 @@ re-check when they reconnect (§10.3).
 **Image-slot**
 | Operation | Who | Requires | History | Events to TVs |
 |---|---|---|---|---|
-| Create | M/A | active franchise; unique name; orientation; valid 1080p image | `created` → `image_uploaded` (1080p, with thumbnail) | — |
+| Create | M/A | active franchise; unique name; orientation; valid 1080p image | `created` → `image_uploaded` (1080p, with thumbnail); live at once, whatever the plan | — |
 | Rename / edit description | M/A | active | `renamed` / `description_changed` | — (TVs don't show slot names) |
+| Change menu plan (or back to the franchise's) | M/A | active | `plan_changed` | — (pending changes follow the new plan, §6.8) |
 | Upload a missing optional size | M/A | active; valid image | `image_uploaded` | image changed → assigned TVs |
 | Replace a size | M/A | active; valid image | `image_replaced` | image changed → assigned TVs |
 | Remove an optional size (768p / 720p) | M/A | active; warning if TVs use that size | `image_removed` | image changed → assigned TVs |
@@ -605,7 +665,7 @@ re-check when they reconnect (§10.3).
 | Un-archive | M/A | archived; if its franchise is archived, pick an active one (= move) | `unarchived` (+ move entries) | slot un-archived → assigned TVs (or the move's events) |
 | Delete | Admin | archived; no active TV assigned | `deleted` → `slot_unassigned` per archived / expired TV still assigned | assignment changed → those TVs (derived) |
 
-**Placeholder set** (franchise must be active)
+**Placeholder set** (requires an active franchise and, for images, the §7.2 checks; goes live per the franchise's menu plan)
 | Operation | Who | History | Events to TVs |
 |---|---|---|---|
 | Upload 1080p (creates the set) | M/A | `image_uploaded` | placeholder changed → the franchise's TVs of that orientation |
@@ -617,15 +677,17 @@ re-check when they reconnect (§10.3).
 **TV**
 | Operation | Who | Requires | History | Events to the TV |
 |---|---|---|---|---|
-| Register (from a pending request) | M/A | open pending request; code checked on the TV; active store; unique name; optional valid slot | `registered` (→ `slot_assigned` if a slot was set) | "approved" + certificate on its request stream |
+| Register (from a pending request) | M/A | open pending request; code checked on the TV; active store; unique name; optional valid slot; menu plan (default menu plan preselected); app plan (default app plan; Admins may pick another) | `registered` (→ `slot_assigned` if a slot was set; live at once, whatever the plan) | "approved" + certificate on its request stream |
 | Rename | M/A | active; unique name | `renamed` | display info changed |
 | Edit description | M/A | active | `description_changed` | — |
 | Change store (move) | M/A | active; active target store; unique name there (or rename) | `moved` (+ `renamed`) → `slot_unassigned` if it had a slot; `slot_assigned` if a new slot was picked in the same dialog | display info changed; assignment changed; placeholder changed if the franchise changed |
 | Change rotation, same orientation | M/A | active | `rotation_changed` | display info changed (re-render, no download) |
 | Change rotation, other orientation | M/A | active | `rotation_changed` → `slot_unassigned` if it had a slot | display info changed; assignment changed; placeholder changed |
 | Change language | M/A | active | `language_changed` (old → new) | display info changed |
-| Assign / change slot | M/A | active; valid slot (§6.6) | `slot_assigned` (old slot or none → new slot) | assignment changed |
-| Unassign slot | M/A | active; has a slot | `slot_unassigned` | assignment changed |
+| Assign / change slot | M/A | active; valid slot (§6.6) | `slot_assigned` (old slot or none → new slot) | assignment changed (when it goes live) |
+| Unassign slot | M/A | active; has a slot | `slot_unassigned` | assignment changed (when it goes live) |
+| Change menu plan | M/A | active | `plan_changed` | — (a pending slot change follows the new plan, §6.8) |
+| Change app plan (also for many TVs at once from the TV list) | Admin | active | `plan_changed` (app) | — (§11.12) |
 | Archive | M/A | active | `archived` | TV archived |
 | Un-archive | M/A | archived; if its store is archived, pick an active one (= move) | `unarchived` (+ move entries) | TV un-archived (+ the move's events) |
 | Replace certificate (re-key) | M/A | waiting re-key request; code checked; **no connection with the old certificate open right now**; also allowed when archived | `certificate_replaced` (old cert code → new cert code) | "approved" + certificate on the request stream; connections using the old certificate are closed |
@@ -638,7 +700,7 @@ re-check when they reconnect (§10.3).
 |---|---|---|---|---|
 | Dismiss | M/A | open **pending** request (re-key requests can't be dismissed) | `dismissed` | "dismissed" on its request stream |
 | Un-dismiss | Admin | dismissed device | `undismissed` | none; the TV retries on its next app start |
-| Upload APK | Admin | our package name; our signing key; higher version; ≤ 200 MB | `app_uploaded` (previous → new version) | app update available → all connected TVs |
+| Upload APK | Admin | our package name; our signing key; higher version; ≤ 200 MB | `app_uploaded` (previous → new version) | app update available → each TV at its app plan's release: at once on an "at once" plan (§11.12) |
 
 **Automatic (System user)**
 | Trigger | Effect | History |
@@ -647,6 +709,66 @@ re-check when they reconnect (§10.3).
 | A TV's certificate expiry date passes | TV → **expired**; open connections closed | `certificate_expired` |
 | The latest certificate issued to a revoked TV expires | record deleted | `deleted` |
 | A pending or re-key request has had no contact for 7 days | request expired | `request_expired` |
+| A plan's release time arrives | its pending changes go live; app updates are released to its TVs (§6.8, §11.12) | `released` per slot, placeholder set or TV that changed |
+| A one-off plan has run | plan deleted; its franchises and TVs move to the default plan of its kind, its slots back to their franchise's plan | `deleted` (plan) → `plan_changed` per entity |
+
+### 6.8 Update plans: holding and releasing changes
+Agreed 2026-12-05. The TVs know nothing of plans: the server holds changes and sends the usual
+notifications when they go live. **Nothing is pushed or downloaded ahead of time.**
+
+**Which plan applies**
+| Change | Plan |
+|---|---|
+| A slot's images (upload, replace, remove a size, rollback) | the slot's menu plan, or else its franchise's |
+| A placeholder set's images (incl. removing the whole set) | its franchise's menu plan |
+| A TV's slot, changed by hand (assign, change, unassign) | the TV's menu plan |
+| A new app version for a TV | the TV's app plan (§11.12) |
+
+Everything else takes effect at once: names, descriptions, rotation, language, moves, archiving, and
+the automatic unassignments they cause. Also at once, whatever the plan (nothing would be shown
+otherwise):
+- a new slot's first image;
+- a slot given to a TV that has **no slot or an archived slot**: at registration, in the dialog of a
+  move, rotation or un-archive, or on its own (agreed 2026-12-05).
+
+**Pending and live**
+- A change under a plan whose schedule is **at once** goes live immediately: the behaviour without plans.
+- Otherwise the change is made and logged at once but stays **pending**: the slot's new version, or the
+  TV's new slot, waits while TVs keep being served the **live** state. Several changes before a release
+  pile up; only the newest goes live, the ones in between stay in the version register.
+- At the plan's next time, the server makes the pending state live and sends the events of §6.7 (image
+  changed, placeholder changed, assignment changed). A TV always shows its **live slot at that slot's live
+  version**, so a TV plan and a slot plan never conflict: the TV switches slots at its own plan's time,
+  and the slot's images change on all its TVs at the slot's plan's time.
+- Releases run **at or after** their time: the scheduler checks every minute, and after a server outage
+  it releases everything overdue at start-up.
+- **Checked again at release**: a pending change that no longer meets its conditions is **discarded**
+  instead (logged as `pending_discarded` by the System), e.g. a TV's pending slot whose slot was
+  archived or moved to another franchise, or whose store moved to another franchise (§6.6). If the
+  reason went away before the release (the slot was un-archived), the change goes live normally.
+- **Release now** and **Discard pending**: on the slot's page, the franchise's Placeholder tab and the
+  TV's page, for anyone allowed to make the change itself. Logged as `released` / `pending_discarded`.
+
+**What happens to pending changes**
+| Event | Pending changes |
+|---|---|
+| The slot or TV is **archived** (also by a store's archive cascade); the franchise is archived (its placeholder sets freeze); the TV is revoked or deleted | **discarded** (frozen entities don't change later), logged as `pending_discarded` caused by it |
+| The TV moves to another store, or its rotation changes to the other orientation | its pending slot change is discarded (the slot no longer fits; the move unassigns it anyway) |
+| The slot moves to another franchise | its own pending images are kept and follow the plan that now applies (no TV shows the slot after a move); TVs' pending changes to it are checked at release |
+| The slot is **deleted** | TVs' pending changes to it are **removed at once** (agreed 2026-12-05), logged as `pending_discarded` caused by the deletion |
+| The plan of the slot, franchise or TV is changed, or the plan is deleted (by a user, or a one-off plan after running) | they follow the plan that now applies; if its schedule is at once, they go live now. The confirmation dialog says how many changes that affects |
+| The plan's schedule is edited | they move with it; changed to "at once", they **go live now**. The dialog says how many changes that affects |
+
+**App updates follow the same logic** (§11.12): a version uploaded at time *U* is released on a plan at
+that plan's **first release time after *U*** (on "at once": at *U*). A TV that joins the plan later, by
+registration or a plan change, gets every version already released on it at once.
+
+**Plan operations**
+| Operation | Who | Requires | History |
+|---|---|---|---|
+| Create | M/A (menu), Admin (app) | unique name; schedule (a one-off time in the future) | `created` |
+| Rename / edit description / edit schedule | same | — (default plans: at once or recurring only) | `renamed` / `description_changed` / `schedule_changed` (old → new) |
+| Delete | M/A (menu), Admin (app) | not a default plan; a replacement plan for its franchises and TVs | `deleted` → `plan_changed` per franchise, slot and TV that used it |
 
 ---
 
@@ -684,8 +806,9 @@ re-check when they reconnect (§10.3).
   can be replaced but never removed.
 - **Versions are whole-set snapshots**: every upload, replace or remove creates a new version of the
   full set of sizes; **rollback** restores a whole set and creates a new version.
-- Every change bumps the slot's `version`, writes a history entry with a thumbnail, and sends **image
-  changed** to the assigned TVs.
+- Every change bumps the slot's `version` and writes a history entry with a thumbnail. When it goes
+  live (at once, or at its update plan's release, §6.8), the slot's live version moves and the assigned
+  TVs get **image changed**.
 - Removing an optional size makes the TVs that used it fall back to the next larger size.
 - **Warnings** (in the list and on the detail page):
   - **Fallback warning**: the slot is assigned to TVs whose size class has no exact-size image (they get
@@ -694,6 +817,7 @@ re-check when they reconnect (§10.3).
   - **Remove warning**: removing a size **currently used by a TV**. Those TVs would fall back to a
     larger size.
   - (derived) "TVs" here means the assigned active TVs; archived TVs aren't served menu images.
+  - The warnings are worked out for the state that will go live, including pending changes.
 - Archived slots are frozen: no image changes.
 
 ### 7.4 Placeholder sets
@@ -712,6 +836,7 @@ re-check when they reconnect (§10.3).
 - Frozen while the franchise is archived; its active TVs keep showing it.
 - Served with the same selection rules as slot images (§7.5); rotated by the TV.
 - Cached on the TV and pushed via SSE like the menu image (§10).
+- Changes go live per the **franchise's menu plan** (§6.8).
 - Old files of a set are kept until the **franchise** is deleted, also after the set is removed, so its
   versions can still be rolled back.
 - **When a TV shows its placeholder**:
@@ -729,8 +854,8 @@ re-check when they reconnect (§10.3).
   - ≤ 720 → **720p**;
   - ≤ 768 → **768p**;
   - anything larger → **1080p**.
-- The server serves the **smallest available size ≥ the TV's class** from the current version of the
-  TV's slot (720p → 768p → 1080p). 1080p always exists, so there is always an answer.
+- The server serves the **smallest available size ≥ the TV's class** from the **live** version of the
+  TV's live slot (720p → 768p → 1080p; pending changes aren't served, §6.8). 1080p always exists, so there is always an answer.
 - Examples:
 
   | Panel | Class | Slot has | Served | Fallback warning |
@@ -781,7 +906,8 @@ re-check when they reconnect (§10.3).
 - **Separate from the image version register.**
 - Records changes to **franchises, stores, TVs and slots**; **image changes** of slots and
   placeholders; **pending requests and dismissed devices**; **certificate events** (registration,
-  renewal, replacement, revocation, expiry); and **app uploads**.
+  renewal, replacement, revocation, expiry); **app uploads**; **update plans**, and releases and discards
+  of pending changes.
 - **Not** logged: sign-ins, sign-outs and access denials. Also not logged (derived): the creation of
   registration requests, and what TVs report (connection, menu visible / hidden / screen off, app version,
   permissions).
@@ -789,8 +915,8 @@ re-check when they reconnect (§10.3).
 ### 8.2 Actions
 | Action | Applies to | Old → new |
 |---|---|---|
-| `created` | franchise, store, slot (TVs use `registered`; placeholder sets start with `image_uploaded`) | — |
-| `archived` / `unarchived` / `deleted` | all | — |
+| `created` | franchise, store, slot, update plan (TVs use `registered`; placeholder sets start with `image_uploaded`) | — |
+| `archived` / `unarchived` / `deleted` | all (update plans: only `deleted`, also by the System for a one-off plan that has run) | — |
 | `renamed` | all | old name → new name |
 | `description_changed` | all | old text → new text |
 | `moved` | store (→ another franchise), TV (→ another store), slot (→ another franchise) | old parent → new parent |
@@ -811,6 +937,13 @@ re-check when they reconnect (§10.3).
 | `image_rolled_back` | slot, placeholder | current version → restored version |
 | `image_removed` | slot (optional sizes), placeholder | old version → new version (size removed; thumbnail of the removed image) |
 | `placeholder_set_removed` | placeholder | the removed set (orientation) |
+| `schedule_changed` | update plan | old schedule → new schedule |
+| `plan_changed` | franchise, slot, TV (menu or app plan); caused by a plan's deletion (by a user, or by the System for a one-off plan) | old plan → new plan |
+| `released` | slot, placeholder, TV: a pending change went live, by the System at the plan's time or by a user with Release now; caused by the change it released (the newest, if several piled up) | live version / slot → new one |
+| `pending_discarded` | slot, placeholder, TV: by a user with Discard pending, or caused by an archive, move, revocation or deletion | the discarded version / slot |
+
+Entries for changes made under a plan whose schedule isn't "at once" note the plan and the time they
+are due to go live.
 
 ### 8.3 Entry fields
 | Field | Notes |
@@ -821,7 +954,7 @@ re-check when they reconnect (§10.3).
 | entity_type / entity_id / entity_name | the subject (snapshot) |
 | franchise_id / franchise_name | owning franchise (snapshot); empty for franchise entries |
 | store_id / store_name | owning store (snapshot), for TV entries |
-| user_id / user_name | Entra object ID + display name at the time; the fixed **"System"** user for automatic actions (`certificate_expired`, `certificate_renewed`, `request_expired`, automatic deletion of revoked records) |
+| user_id / user_name | Entra object ID + display name at the time; the fixed **"System"** user for automatic actions (`certificate_expired`, `certificate_renewed`, `request_expired`, automatic deletion of revoked records, releases at a plan's time, one-off plans deleted after running) |
 | caused_by_entry_id | the triggering entry for cascades; empty for direct actions |
 | old_value / new_value | snapshots (id and/or text) |
 | image_size | image entries only: 1080p / 768p / 720p (plus the orientation for placeholders) |
@@ -1119,7 +1252,7 @@ A request whose Android ID belongs to an **active or archived** TV.
 | Placeholder image | required | Conditional download, like the menu image: the placeholder for the TV's orientation and size class, or "none"; never refused for slot reasons. |
 | Certificate renewal | required | New key / request → signed certificate (kept as the pending renewal). |
 | Reports | required | Menu visible / hidden / screen off (§10.7, §11.11). |
-| APK | required | The latest app version (§11.12). |
+| APK | required | The app version released to this TV, with its hash (§11.12). |
 
 - All TV endpoints are **versioned**; the TV sends its **app version with every request**; every
   response carries the **server time**.
@@ -1140,7 +1273,9 @@ certificate. Events are **notifications, not pointers to files**:
 | **placeholder changed** | its franchise's set for its orientation was uploaded, replaced, removed (a size or the whole set) or rolled back; **or** its placeholder set changed: the TV or its store moved to another franchise, or its rotation changed across orientations |
 | **TV archived** / **TV un-archived** | the TV itself was archived / un-archived |
 | **certificate revoked** | its certificate was revoked; the server then closes the connection |
-| **app update available** | an Admin uploaded a newer APK |
+| **app update available** | a newer app version was released to it, at its app plan's time (at upload on an "at once" plan, §11.12) |
+
+Events about image and slot changes go out when the change **goes live** (§6.8), not when it is made.
 
 - A **heartbeat about every 30 s** carries the server time. If none arrives, the TV treats the
   connection as dead and reconnects.
@@ -1151,7 +1286,8 @@ certificate. Events are **notifications, not pointers to files**:
   - archived or not;
   - slot state (assigned / none / slot archived);
   - display info;
-  - latest app version.
+  - **update available: yes / no**: whether a newer app version than the one the TV reports has been
+    released to it (§11.12). The server compares; the TV doesn't.
 - The server identifies the TV by its client certificate.
 - The re-check carries **no image information**: images are checked by **conditional download** (§10.4).
 - After every re-check the TV runs the conditional downloads for its menu image (if assigned) and its
@@ -1161,7 +1297,7 @@ certificate. Events are **notifications, not pointers to files**:
 - Images are identified by the **SHA-256 hash** of the exact file (computed once at upload, §3.6).
 - **Menu image**: the TV asks for "my menu image" and sends the **hash of the file it has cached**
   (HTTP `If-None-Match`), if any. The server refuses if the TV is archived, has no slot, or its slot is
-  archived. Otherwise it picks the TV's slot, the current version and the size class (§7.5), and:
+  archived. Otherwise it picks the TV's live slot, its live version (§6.8) and the size class (§7.5), and:
   - if that file's hash equals the TV's → **"not modified"** (HTTP 304, no body): the TV keeps its file;
   - otherwise → the file as uploaded, labelled with **its hash** (HTTP `ETag`).
 - **Placeholder**: the same, through its own request; never refused for slot reasons. (derived) If the
@@ -1222,7 +1358,8 @@ certificate. Events are **notifications, not pointers to files**:
 | "unknown" answer | wipe all data; register again automatically |
 | registration refused by a rate limit or stream cap | treat as a network error: retry with backoff; keep showing the code |
 | certificate expired (by fresh server time) | wipe all data; register again automatically |
-| app update available | after 0–10 min, download the APK; show "Update available" (§11.12) |
+| app update available | re-check; if it answers "update available: yes", after 0–10 min download the APK; install it automatically as soon as it is verified (§11.12) |
+| re-check: "update available: yes" (e.g. after reconnecting) | the same: after 0–10 min download, verify, install |
 
 ### 10.7 Reports from the TV
 - **Menu visible / hidden / screen off**: whenever Android signals a change (§11.11).
@@ -1348,7 +1485,7 @@ if there is no placeholder, the **full-screen text fallback**.
 | Menu | The menu image, full-screen |
 | Placeholder | The placeholder image, plus the **diagnostic overlay** in the **bottom-right corner**: small text on a contrasting background so it stands out, with franchise, store, TV name and status text |
 | Text fallback | Full-screen text: franchise, store, TV name and status text |
-| Update available | A small note in the **bottom-left corner**, in the overlay's style (small text, contrasting background), e.g. "Update available: press OK to install" |
+| Update needs confirmation | Only where Android insists on confirming an install (§11.12): a small note in the **bottom-left corner**, in the overlay's style (small text, contrasting background), e.g. "Update available: press OK to install" |
 
 - **No Android ID** in the overlay or the text fallback: those are visible to every customer. The
   Android ID is shown only on the registration screen (and on the GUI's TV detail page).
@@ -1423,21 +1560,41 @@ The event-by-event reactions are in §10.6. In addition:
   The server rejects it unless it has **our package name**, is signed with **our signing key**
   (fingerprint from the server config) and has a **higher version number**. Maximum **200 MB**. Logged
   as `app_uploaded`.
-- The server pushes **"app update available"** via SSE; offline TVs see the new version in their
-  re-check when they reconnect.
+- **Release** (agreed 2026-12-05): every TV has an **app plan** (the default app plan unless an Admin
+  picks another) and gets the new version at that plan's next time; on an "at once" plan, as soon as it
+  is uploaded (§5.11, §6.8). Nothing is announced or downloaded ahead of that. The **latest app version
+  released to a TV** is the newest upload whose release has come on its plan (when that is: §6.8); if
+  several uploads fall between two releases, the newest wins.
+- **The server compares, the TV follows** (agreed 2026-12-05): the server compares that version with the
+  app version the TV reports with every request, and the re-check answers **"update available: yes /
+  no"**. The TV never compares version numbers. The APK download serves the version released to that TV.
+- At the release the server pushes **"app update available"** to the TV via SSE; the TV re-checks and
+  acts on the answer. Offline TVs get "update available: yes" in their re-check when they reconnect.
 - The TV downloads the APK **in the background** (after a random 0–10 minute wait) while the menu keeps
-  showing, and **verifies it against the hash the server sends with it** before offering it for
-  installation; a broken download is discarded and retried.
-- The TV then shows a small **"Update available"** note in the **bottom-left corner** (§11.7). Android's install dialog opens
-  **only when someone presses OK** on the remote while the menu is on screen; it never pops up by
-  itself and covers the menu.
+  showing, and **verifies it against the hash the server sends with it** before installing it; a broken
+  download is discarded and retried.
+- The TV then **installs it automatically, at once**: nobody presses a button (agreed 2026-12-05). The
+  TV keeps no schedule of its own. A plan's release time must leave room for the 0–10 minute wait, the
+  download and the install, and avoid the stores' nightly network reboot (about 04:00).
+- **Silent installation**: the app installs through a PackageInstaller session marked "no user action
+  required" (Android 12+). Android honours that only when the app itself installed the version being
+  replaced. On the sample (P1, 2026-12-04) the first update after a USB install asked for confirmation;
+  every later one was silent.
+- Where Android still insists on a confirmation (on **Android 11** always; elsewhere the first update
+  after sideloading), the TV shows the **"Update available"** note (§11.7) and Android's dialog opens
+  only when someone presses OK on the remote: it never pops up by itself over the menu. Whether a
+  one-time self-reinstall during first-time setup makes the app its own installer, so later updates are
+  silent, is checked in PoC P2.
+- While Android replaces the app, the **menu is gone for about 20 s** (seen on the sample); that is why
+  TVs can be put on an app plan with a release time outside opening hours.
 - Needs the one-time **"Install unknown apps"** permission.
-- After installing, the app restarts and reports its new **app version**.
+- After installing, the app **restarts by itself** (Android's "package replaced" notification; it worked
+  on the sample) and reports its new **app version**.
 - **No rollback**: Android doesn't allow downgrades without uninstalling, which wipes the app's data
   (and with it the TV's key pair). A bad release is fixed by uploading a newer one.
 - GUI: the TV list and detail page show the app version; the App updates page lists the uploaded
-  versions and how many TVs run each; **active TVs on an outdated version for more than 7 days** →
-  Needs attention.
+  versions and how many TVs run each; **active TVs on an outdated version for more than 7 days** after
+  a newer version was released to them → Needs attention.
 
 ### 11.13 Languages
 - The app is **multilingual**: **English, Russian and Kyrgyz**.
@@ -1479,26 +1636,29 @@ The event-by-event reactions are in §10.6. In addition:
 
 ### 12.1 General conventions
 - **Screens**: Login, Dashboard, Franchises (with a Placeholder tab), Stores, TVs, Pending
-  registrations, Image-slots, History, App updates (Admin only).
+  registrations, Image-slots, Update plans, History, App updates (Admin only).
 - **App shell**: a top bar with the app name, the **language selector** and the user + role menu; a
   left sidebar with Dashboard,
-  Franchises, Stores, TVs, Pending (with a count badge), Image-slots, History, and App updates (Admins
-  only).
+  Franchises, Stores, TVs, Pending (with a count badge), Image-slots, Update plans, History, and App
+  updates (Admins only).
 - **List pages**: search, filters, a "show archived" toggle and a "+ New" button; rows open detail
   pages.
 - **Detail pages**: breadcrumbs; a header with the actions (Edit / Move… / Archive / Delete); tabs
   below. Archived (frozen) entities show only Un-archive / Delete.
 - **Archived rows** are greyed out and hidden unless "show archived" is on.
-- **Created / Last changed** (time + user) on the detail pages of franchises, stores, slots and TVs,
+- **Created / Last changed** (time + user) on the detail pages of franchises, stores, slots, TVs and
+  update plans,
   taken from the history log: the first entry (for TVs: `registered`) and the latest entry **made by a
   person** (automatic System entries such as renewals don't count; they stay in the History tab) about that
   entity.
 - **Times** are stored in UTC and shown in the **viewer's local time zone**, formatted per the GUI
-  language.
+  language. This includes update plan schedules and release times, which are also **entered** in the
+  viewer's local time zone, converted to UTC, and executed at that UTC moment (§3.7, agreed 2026-12-05).
 - **Optimistic locking**: every entity carries a revision number. A save based on an outdated revision
   is refused: "Changed by someone else — reload to see the latest version".
-- **Delete** is shown only to Admins. It is enabled only for archived entities whose dependants are all
-  archived (a tooltip explains otherwise), and for **expired** TVs. **Revoked** TVs have no Delete
+- **Delete** is shown only to Admins (except on menu update plans, §12.15). It is enabled only for
+  archived entities whose dependants are all archived (a tooltip explains otherwise), and for
+  **expired** TVs. **Revoked** TVs have no Delete
   button.
 - Related entities **link** to each other.
 - **Confirmation dialogs warn about side effects**, e.g.:
@@ -1546,8 +1706,8 @@ The event-by-event reactions are in §10.6. In addition:
   - **archived TVs still connecting** (online now, or seen within the last 7 days): the only entry about
     non-active TVs;
   - **active** TVs whose menu has been **hidden for more than 30 minutes** ("screen off" doesn't count);
-  - **active** TVs running an **outdated app version for more than 7 days** (derived: counted from the
-    upload of the first version newer than the one the TV runs);
+  - **active** TVs running an **outdated app version for more than 7 days** (counted from when the
+    first version newer than the one the TV runs was **released to that TV**, §11.12);
   - TVs with a **waiting re-key request**;
   - **CA expiry**: server TLS certificate ≤ 60 days, TV intermediate ≤ 1 year, server intermediate
     ≤ 2.5 years before expiry;
@@ -1561,9 +1721,10 @@ The event-by-event reactions are in §10.6. In addition:
 ### 12.4 Franchises
 - **List**: name, description, counts of stores / TVs / slots, status; search by name; "show archived";
   "New franchise".
-- **Create / edit**: name (required), description.
-- **Detail page**: name, description, status; tabs **Stores**, **Image-slots**, **Placeholder**,
-  **History**.
+- **Create / edit**: name (required), description, **menu plan** (required; the default menu plan
+  preselected).
+- **Detail page**: name, description, menu plan, status; tabs **Stores**, **Image-slots**,
+  **Placeholder**, **History**.
 - **Actions**: archive / un-archive (warns if it has active children, doesn't block); delete (Admin;
   blocked until all dependants are archived; cascades).
 
@@ -1583,23 +1744,28 @@ The event-by-event reactions are in §10.6. In addition:
 
 ### 12.6 TVs
 - **List** columns: name, store, franchise, rotation, slot (or "No slot assigned" / "Slot archived"),
-  connection (online / offline, "menu hidden", "screen off"), last seen, cert expiry, app version.
+  connection (online / offline, "menu hidden", "screen off"), last seen, cert expiry, app version, menu
+  plan, app plan (Admins).
   - Filters: franchise, store, connection, slot state (all / assigned / no slot assigned / slot
-    archived); name search.
+    archived), menu plan, app plan (Admins); name search.
   - "Show archived" also shows **revoked** and **expired** TVs. Inactive rows show their state:
     Archived / Revoked / Expired.
 - **Detail page**, tabs **Overview** and **History**:
-  - **Display**: rotation; language; slot (**Change slot** / **Unassign**); **serving info**: size, orientation,
-    version and a thumbnail of the image the TV currently gets.
+  - **Display**: rotation; language; slot (**Change slot** / **Unassign**); a **pending slot change**, if
+    any, with its time and **Release now** / **Discard pending**; **menu plan**; **app plan** (Admins);
+    **serving info**: size, orientation, version and a thumbnail of the image the TV currently gets.
   - **Device**: connection (+ menu visible / hidden / screen off), last seen, **resolution**, **Android ID**,
     **device model**, app version, permissions (auto-start, install updates), cert code, cert expiry,
     registered date + user.
   - **Re-key request box** when one is waiting: code, first seen, and **Replace certificate**, disabled
-    while the TV is online.
+    while a connection with the old certificate is open (no grace period, §9.7).
   - Description.
 - **Resolution** is reported by the TV (with every re-check); it is read-only in the GUI and never set
   by users.
-- **Edit** (managers and admins): name, description, store, rotation, **language**, slot.
+- **Edit** (managers and admins): name, description, store, rotation, **language**, slot, **menu plan**;
+  Admins also the **app plan**. A slot change under a plan that isn't "at once" says when it will go
+  live.
+- The TV list offers **Set app plan** for several selected TVs at once (Admins).
   - **Changing the store unassigns the slot** by default (the TV shows "No menu assigned"); the dialog
     may offer picking a new slot right away.
   - **Changing rotation across orientations** (0°/180° ↔ 90°/270°) also **unassigns the slot**; within
@@ -1627,8 +1793,9 @@ Used in the Register dialog and in TV edit.
 - **Pending tab**: code, **Android ID**, first seen, resolution, device model, Android version, network
   address. Actions **Register** and **Dismiss** (managers and admins).
 - **Register dialog**: a hint to check the code on the TV's screen; name, description, store,
-  orientation picker, slot picker (optional), language ("System default" preselected), resolution
-  (reported, read-only).
+  orientation picker, slot picker (optional), language ("System default" preselected), menu plan (the
+  default menu plan preselected), app plan (Admins; the default app plan preselected; managers get the
+  default without seeing the field), resolution (reported, read-only).
 - **Dismissed tab**: code, Android ID, device model, date, dismissed by; **Un-dismiss** (Admin only).
 - Re-key requests are **not** listed here (they appear on the TV's detail page), unless their old record
   was revoked, deleted or expired (§9.7).
@@ -1647,6 +1814,11 @@ Used in the Register dialog and in TV edit.
   - **History**: the slot's history entries.
 - **Fallback warning** on the list and the detail page, and **rollback / remove warnings** in the
   dialogs (§7.3).
+- **Menu plan** on create and edit: the franchise's plan (shown with its name, the default) or one of
+  its own.
+- **Pending changes**: the list and the detail page mark a slot with a pending change; the Images and
+  Versions tabs show what is live and what is pending with the time it goes live (e.g. "Pending:
+  version 7, goes live Mon 06:00, plan 'Weekly'"), with **Release now** and **Discard pending**.
 
 ### 12.10 Placeholder tab (franchise detail page)
 - **One row of size cards per orientation** (landscape, portrait), each like a slot's Images tab:
@@ -1655,6 +1827,8 @@ Used in the Register dialog and in TV edit.
 - **Versions** per set with **Rollback**, also for a removed set, so it can be restored. Empty-set
   versions are listed as "Set removed" without Rollback.
 - The same fallback, rollback and remove warnings as slots.
+- Pending changes shown as on a slot's page, with **Release now** and **Discard pending**; they go live
+  per the franchise's menu plan.
 - Read-only while the franchise is archived.
 
 ### 12.11 History
@@ -1666,7 +1840,8 @@ Used in the Register dialog and in TV edit.
 
 ### 12.12 App updates (Admin only)
 - Upload a new APK (checks in §11.12).
-- The list of uploaded versions, with how many TVs run each.
+- The list of uploaded versions, with how many TVs run each, and for the newest: how many TVs it has
+  been released to and when the rest get it (by app plan).
 
 ### 12.13 Labels: GUI vs TV
 | Situation | GUI shows | TV shows |
@@ -1697,6 +1872,23 @@ Used in the Register dialog and in TV edit.
   **English**.
 - **History content isn't translated**: names, descriptions and user names stay as recorded; action
   labels (e.g. "renamed") are shown in the chosen language.
+
+### 12.15 Update plans
+- **Two tabs**: **Menu plans** (managers and admins) and **App plans** (Admins only; hidden for
+  managers).
+- **List**: name, schedule, next release, how many franchises, slots and TVs have it set directly (app
+  plans: TVs; slots that inherit it through their franchise are shown separately on the detail page),
+  pending changes waiting for it; "+ New plan". The **default plan** of each tab is marked and has no
+  Delete.
+- **Create / edit**: name, description, schedule: **at once**, **one-off** (date and time; not for the
+  default plans) or **recurring** (weekdays and times of day), entered in the viewer's local time zone,
+  stored and executed in UTC. Editing a schedule says how many pending changes move with it, or go live at once if
+  the new schedule is "at once".
+- **Detail page**: the fields, the next release, what uses the plan (links), the pending changes
+  waiting for it, and its **History** tab.
+- **Delete** (not the default plans; menu plans: managers and admins, app plans: Admins): the dialog
+  lists what uses the plan, asks for the **replacement** (the default plan preselected), and says how
+  many pending changes will go live at once because of it.
 
 ---
 
@@ -1851,7 +2043,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 | Server check | A **custom trust manager** implementing §9.3: signatures up to the built-in root, exactly three certificates, the server-intermediate role, **expiry only** against the last known server time; normal hostname check |
 | Foreground service | Type "special use" with the required permission and subtype; started on boot. **To verify** that Android 15's limits on starting foreground services from boot don't cover this type |
 | Screen on/off | Screen-on/off broadcasts registered in the service, plus the activity's visibility |
-| App update | Android's **PackageInstaller** sessions; OK on the remote opens the system confirmation |
+| App update | Android's **PackageInstaller** sessions marked "no user action required" (silent on Android 12+); where Android insists, OK on the remote opens the system confirmation (§11.12) |
 | Builds per deployment | TV hostname, port and root CA certificate come from a **deployment file outside the repository**, passed to the build; the build date is built in as the initial last known server time; the package name is fixed |
 
 ### 14.6 Deployment
@@ -1929,6 +2121,14 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | TV resolution reporting | Physical panel resolution, reported at registration (and re-key) only | The resolution the app can draw at, sent with every re-check; the server compares |
 | Permissions reporting | With the re-check and whenever they change | With every re-check; the TV stores and compares nothing |
 | Thumbnails | History thumbnails only | One per uploaded file, made at upload; used for history entries and as GUI previews |
+| Menu scheduling | Rejected: one fixed set per slot, changed by hand; then briefly (O13) a scheduled time per change | **Menu update plans** (2026-12-05): franchises and TVs must have one (the default menu plan, "at once" to begin with), slots may; changes go live at the plan's time, held on the server (§5.11, §6.8) |
+| Installing app updates | "Update available" note; Android's dialog only when someone presses OK; then briefly (O14) a nightly install window opened by the server, with the APK downloaded ahead | Installed automatically as soon as downloaded and verified; released to each TV at once or at its **app update plan's** time, nothing ahead (2026-12-05). Silent on Android 12+ once the app installed the version it replaces (seen on the sample in P1); the note and OK remain only where Android insists on a confirmation |
+| Changes without a plan | Instant (2026-12-05, first proposal) | Franchises and TVs always have a menu plan; "at once" is a schedule, and the default plan starts with it |
+| App plans on TVs | Optional; without one, updates at once (2026-12-05) | Required, with a default app plan that works like the default menu plan (same day) |
+| Plan times | Entered and run in the deployment's time zone | Entered in the viewer's local time zone, stored in UTC, executed at that UTC moment, shown in each viewer's local time zone; no deployment time zone (2026-12-05) |
+| A slot given to a TV that has none (or an archived one) | Followed the TV's menu plan | Goes live at once, whatever the plan, also in move, rotation and un-archive dialogs (2026-12-05) |
+| Re-check: app version | The latest app version; the TV compares it with its own | "Update available: yes / no"; the server compares with the version the TV reports (2026-12-05) |
+| Plan lifecycle | Active ⇄ archived → deleted, like other entities (2026-12-05) | No archiving: a plan exists or is deleted; deleting one in use moves its users to a replacement; one-off plans are deleted after running (same day) |
 
 ### 15.2 Rejected alternatives
 Don't propose these again without a new reason.
@@ -1939,7 +2139,7 @@ Don't propose these again without a new reason.
 | Snapshot fields on the TV record, or a separate revocation table, for revoked TVs whose store was deleted | A nullable store reference is enough |
 | Pinning the server intermediate's key in the APK | Every rotation would need an app update; the TV checks the role instead |
 | A revocation list (CRL) on the TV | The server checks every certificate against its records |
-| Device owner mode | Needs a factory reset and adb per TV; it would have given silent updates, but isn't worth it |
+| Device owner mode | Needs a factory reset and adb per TV. It would have given silent updates, but those turned out possible without it on Android 12+ (P1) |
 | Kiosk lock, home-launcher role | Home and the OEM settings must stay reachable |
 | Automatically revoking the old record when the same Android ID registers again | A forged request plus a careless approval would knock out a real TV |
 | Refusing such requests with a message on the TV | Nothing may happen on the TV: neutral re-key flow instead |
@@ -1955,7 +2155,6 @@ Don't propose these again without a new reason.
 | A TV-side safeguard against server clock jumps | Accepted risk, given NTP |
 | Android 9+ APK key rotation | Unclear whether the Android ID survives it |
 | Safety-net polling | SSE plus the re-check on every connect cover it |
-| Scheduled menus | One fixed set per slot, changed by hand |
 | Server-side rotation or resizing for TVs | The TV rotates and scales; the server serves files as uploaded |
 | A separate time endpoint with a Let's Encrypt certificate | Doesn't fix the clock problem (its dates would be checked against the TV's clock or the lagging time); Let's Encrypt validation needs port 443; old TVs' root stores drift. Ignoring "not before" fixes it instead |
 | Backdating "not before" on server certificates and intermediates | Fragile, easy to forget |
@@ -1968,6 +2167,11 @@ Don't propose these again without a new reason.
 | Daily backups | Weekly is enough; menus change rarely |
 | Rejecting APKs whose minimum Android version is above 11 | Not needed |
 | A 10-character registration code | 8 characters suffice, given physical presence and the 7-day window |
+| TV plans governing a slot's image changes | The same slot would be at different versions on different TVs; TV plans govern only the TV's slot changes |
+| Pushing or downloading scheduled changes ahead of time (menus and app updates) | The TVs know nothing of plans; the server sends the usual notifications when a change goes live |
+| A TV that missed its app release (offline) waiting for its plan's next release time | Kept simple: the release is a state on the server; a TV that reconnects gets "update available: yes" and updates, whatever the time |
+| Refusing to delete a plan while it is in use | Up to 300 TVs would have to be reassigned by hand first; a replacement in the delete dialog instead |
+| A slot overriding its franchise with "no plan, instant" | Plans are required; "at once" is a schedule like any other |
 | Several repositories (server, GUI, TV app) | One repository: changes often span parts; the spec sits beside the code |
 | A Go web framework; an ORM | Standard `net/http` and hand-written SQL checked by sqlc |
 | Microsoft's MSAL library for sign-in | Its cache is in memory only (we would still store and encrypt its blob), it refreshes silently (the hourly role re-check needs an explicit refresh) and hides rejected vs unreachable; go-oidc + oauth2 instead |
@@ -2019,4 +2223,8 @@ logs `image_uploaded` (§6.7) · O5 deleting an archived TV logs `revoked`, late
 (§6.4, §6.7) · O6 code = 8 Base32 characters, `ABCD-EFGH` (§2) · O7 one thumbnail per upload, also the
 GUI preview (§7.6) · O8 narrowed placeholder entry in Needs attention (§12.3) · O9 keep the current
 image until its replacement is complete (§10.4, §10.6) · O10 "Update available" bottom-left (§11) ·
-O11 no Rollback on empty-set versions (§7.4, §6.7, §12).
+O11 no Rollback on empty-set versions (§7.4, §6.7, §12). O10's note now appears only where Android
+insists on confirming an update (§11.12).
+
+O13 (scheduled menu rollout) and O14 (when automatic app updates install), opened on 2026-12-05, were
+resolved the same day by **update plans** (§5.11, §6.8, §11.12, §12.15).
