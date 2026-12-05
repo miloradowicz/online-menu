@@ -316,13 +316,76 @@ func TestReportIsSaved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	name, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
+	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("report: status %d", resp.StatusCode)
 	}
 	files, _ := filepath.Glob(filepath.Join(e.s.reportsDir, "report-*.txt"))
-	if len(files) != 1 {
-		t.Fatalf("expected one saved report, found %d", len(files))
+	if len(files) != 1 || filepath.Base(files[0]) != string(name) {
+		t.Fatalf("expected one saved report named in the answer (%q), found %v", name, files)
+	}
+}
+
+// TestControlCommand: a command sent to /poc/command reaches the app's control stream, and the result
+// the app posts comes back as the command's answer.
+func TestControlCommand(t *testing.T) {
+	e := newEnv(t)
+	stream := e.client(nil)
+	stream.Timeout = 0
+	resp, err := stream.Get(e.ts.URL + "/poc/control?id=abcdef0123456789&model=test&version=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	lines := bufio.NewReader(resp.Body)
+	readEvent := func() (name, data string) {
+		for {
+			line, err := lines.ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			line = strings.TrimRight(line, "\n")
+			switch {
+			case strings.HasPrefix(line, "event: "):
+				name = strings.TrimPrefix(line, "event: ")
+			case strings.HasPrefix(line, "data: "):
+				data = strings.TrimPrefix(line, "data: ")
+			case line == "":
+				return name, data
+			}
+		}
+	}
+	if name, _ := readEvent(); name != "heartbeat" {
+		t.Fatalf("first event %q, want heartbeat", name)
+	}
+
+	answer := make(chan string, 1)
+	go func() {
+		r, err := e.client(nil).Post(e.ts.URL+"/poc/command?tv=abcd&do=state&wait=4s", "text/plain", nil)
+		if err != nil {
+			answer <- err.Error()
+			return
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		answer <- string(b)
+	}()
+	name, data := readEvent()
+	var cmd struct {
+		ID string `json:"id"`
+		Do string `json:"do"`
+	}
+	if err := json.Unmarshal([]byte(data), &cmd); name != "command" || err != nil || cmd.Do != "state" {
+		t.Fatalf("got event %q %s (%v), want the command", name, data, err)
+	}
+	r, err := e.client(nil).Post(e.ts.URL+"/poc/result?cmd="+cmd.ID+"&tv=abcdef0123456789", "text/plain", strings.NewReader("State: HTTP 200"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if got := <-answer; !strings.Contains(got, "abcdef0123456789 (test, version 1") || !strings.Contains(got, "State: HTTP 200") {
+		t.Fatalf("command answered %q", got)
 	}
 }
 

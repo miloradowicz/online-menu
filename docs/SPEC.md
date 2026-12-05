@@ -1368,7 +1368,9 @@ not when it is made. Slot changes on a TV take effect at once.
   backoff (≈ 1 s, 2 s, 5 s, 10 s, then every 30–60 s) **plus random jitter**, so that a restarting
   server isn't hit by all TVs at once. The pending request stream uses the same rules.
 - **Download jitter**: after "image changed" or "placeholder changed" the TV waits a random **0–60 s**
-  before downloading; after "app update available", a random **0–10 minutes**.
+  before downloading; after "app update available", a random **0–10 minutes**. Exception: the
+  first re-check right after registration downloads an available update **at once**, with no wait
+  (installation right after registration, §11.12; agreed 2026-12-05). Registrations come one at a time, so no crowd forms.
 - When the main connection fails, the TV also asks the **time endpoint** (§9.4).
 
 ### 10.6 How the TV reacts
@@ -1389,6 +1391,7 @@ not when it is made. Slot changes on a TV take effect at once.
 | certificate expired (by fresh server time) | wipe all data; register again automatically |
 | app update available | re-check; if it answers "update available: yes", after 0–10 min download the APK; install it automatically as soon as it is verified (§11.12) |
 | re-check: "update available: yes" (e.g. after reconnecting) | the same: after 0–10 min download, verify, install |
+| first re-check after registration | "update available: yes": download **at once** (no wait), verify, install at once (Android's dialog, if it asks, opens by itself); "no": reinstall its own version once, the same way (§11.12) |
 
 ### 10.7 Reports from the TV
 - **Menu visible / hidden / screen off**: whenever Android signals a change (§11.11).
@@ -1519,7 +1522,6 @@ if there is no placeholder, the **full-screen text fallback**.
 | Placeholder | The placeholder image, plus the **diagnostic overlay** in the **bottom-right corner**: small text on a contrasting background so it stands out, with franchise, store, TV name and status text |
 | Text fallback | Full-screen text: franchise, store, TV name and status text |
 | Update needs confirmation | Only where Android insists on confirming an install (§11.12): a small note in the **bottom-left corner**, in the overlay's style (small text, contrasting background), e.g. "Update available: press OK to install" |
-
 - **No Android ID** in the overlay or the text fallback: those are visible to every customer. The
   Android ID is shown only on the registration screen (and on the GUI's TV detail page).
 - **Neutral status texts** (they don't expose the architecture):
@@ -1650,9 +1652,22 @@ The event-by-event reactions are in §10.6. In addition:
   every later one was silent.
 - Where Android still insists on a confirmation (on **Android 11** always; elsewhere the first update
   after sideloading), the TV shows the **"Update available"** note (§11.7) and Android's dialog opens
-  only when someone presses OK on the remote: it never pops up by itself over the menu. Whether a
-  one-time self-reinstall during first-time setup makes the app its own installer, so later updates are
-  silent, is checked in PoC P2.
+  only when someone presses OK on the remote: it never pops up by itself over the menu. On some models
+  Android asks on **every** update, even when the app installed itself (the second TV model, P1,
+  2026-12-05): there every update waits for someone to press OK.
+- **Installation right after registration** (agreed 2026-12-05): someone is at the TV during setup
+  (§11.14), so that is when Android's confirmation costs nothing. On the TV's first connection with its
+  new certificate, the re-check tells it whether an update is available on the app plan chosen when it
+  was registered.
+  - **Update available**: the TV downloads it at once (no 0–10 minute wait) and starts the installation
+    at once; Android's confirmation, where it asks, **opens by itself**, with no note or offer first.
+  - **No update**: the TV reinstalls the version it runs, **once**, the same way (served by the same APK
+    download). It makes the app its own installer, so later updates are silent where the model allows it
+    (whether it does is recorded per model in P2).
+  - If nobody confirms (Android's dialog is cancelled), the normal rules apply from then on: an update
+    that needs a confirmation shows the "Update available" note. This happens after each registration:
+    the first setup, and a re-registration after a wipe. It is the only time Android's dialog opens
+    without someone pressing OK first.
 - While Android replaces the app, the **menu is gone for about 20 s** (seen on the sample); that is why
   TVs can be put on an app plan with a release time outside opening hours.
 - Needs the one-time **"Install unknown apps"** permission.
@@ -1688,6 +1703,8 @@ The event-by-event reactions are in §10.6. In addition:
 3. Switch off the brand's own auto power-off, if it has one.
 4. Make sure the store network allows outbound traffic to the TV port (**8443**).
 5. Open the app, note the code on the screen, and register the TV in the GUI (code check).
+6. Stay at the TV until, right after registration, the app installs the update (or reinstalls itself)
+   and restarts (§11.12); confirm Android's dialog when it appears.
 
 ### 11.15 App signing key
 - Separate from the CA: a private key plus a **self-signed certificate** in a password-protected
@@ -2198,6 +2215,7 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | App plans on TVs | Optional; without one, updates at once (2026-12-05) | Required, with a default app plan that works like the default menu plan (same day) |
 | Plan times | Entered and run in the deployment's time zone | Entered in the viewer's local time zone, stored in UTC, executed at that UTC moment, shown in each viewer's local time zone; no deployment time zone (2026-12-05) |
 | Release times and the network maintenance | Release times had to avoid the stores' nightly network reboot (about 04:00) | No rule in the spec: users are asked verbally to avoid the maintenance time (which may shift); the design must hold up in an unstable network anyway, a hard requirement (§1.4, 2026-12-05) |
+| The first update after sideloading | Confirmed through the "Update available" note whenever the first update came; a self-reinstall during setup was to be checked in P2 | **Installed right after registration**, while someone is at the TV: the available update, downloaded at once, or else a one-time reinstall; Android's dialog opens by itself (§11.12, 2026-12-05). An on-screen offer with OK first was considered and dropped: two presses instead of one |
 | A TV's menu plan | Required on every TV (default menu plan); governed the TV's slot changes, held as a pending slot change, with discard rules, a check at release and exceptions for TVs without a slot | **No menu plans on TVs**: every slot change on a TV takes effect at once. The slot's own plan covers rollouts (2026-12-05) |
 | Re-check: app version | The latest app version; the TV compares it with its own | "Update available: yes / no"; the server compares with the version the TV reports (2026-12-05) |
 | Plan lifecycle | Active ⇄ archived → deleted, like other entities (2026-12-05) | No archiving: a plan exists or is deleted; deleting one in use moves its users to a replacement; one-off plans are deleted after running (same day) |

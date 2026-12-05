@@ -6,46 +6,81 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 
 /**
- * Self-update, as in SPEC §11.12: download the APK from the server, check it against the hash the
- * server sends, install it with PackageInstaller. Android asks the user to confirm unless it allows
- * the app to update itself silently (Android 12+, when the app installed itself last time).
+ * Automatic self-update (a rule for every PoC app, `poc/README.md`; SPEC §11.12). The app asks the server
+ * which build it has whenever its control stream opens and whenever the server announces a new build
+ * (push, then pull: no polling, SPEC §1.4). It downloads a newer one, checks it against the server's
+ * hash and installs it with PackageInstaller; the app then restarts itself. Nobody presses anything,
+ * except where Android insists on a confirmation: the first update after another app (a USB file
+ * manager) installed this one, after which updates are silent (Android 12+); on some models every
+ * update (seen on the second TV, 2026-12-05). A check that fails is retried with [retryDelay] until it
+ * gets an answer.
  */
 object Update {
-    /** Runs on a background thread; reports through [AppLog]. */
-    fun downloadAndInstall(context: Context) {
+    /** How long Android's answer to an installation is awaited (e.g. a confirmation nobody answers). */
+    private const val ANSWER_WAIT_MS = 10 * 60_000L
+    /** How long a declined or failed installation waits before it is tried again. */
+    private const val RETRY_AFTER_MS = 10 * 60_000L
+
+    private val busy = AtomicBoolean(false) // a check is running (it retries until it gets an answer)
+    @Volatile private var again = false // asked again while busy: check once more afterwards
+    @Volatile private var installingSince = 0L // elapsedRealtime of the last commit; 0 = no answer awaited
+    @Volatile private var retryAt = 0L // elapsedRealtime before which no installation is tried
+
+    /** Checks for a newer build in the background; any thread. */
+    fun check(context: Context) {
+        again = true
+        if (!busy.compareAndSet(false, true)) return
+        val app = context.applicationContext
+        thread(isDaemon = true, name = "update") {
+            try {
+                while (again) {
+                    again = false
+                    var attempt = 0
+                    var failed = false
+                    while (!checkOnce(app, logFailure = !failed)) {
+                        failed = true
+                        Thread.sleep(retryDelay(attempt++))
+                    }
+                    if (failed) AppLog.write(app, "Update check works again")
+                }
+            } finally {
+                busy.set(false)
+                if (again) check(app)
+            }
+        }
+    }
+
+    /** One check. False: it failed for a reason that may pass (network, a build caught halfway). */
+    private fun checkOnce(context: Context, logFailure: Boolean): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (installingSince != 0L && now - installingSince < ANSWER_WAIT_MS) return true // Android's answer is awaited
+        if (now < retryAt) return true // after a declined or failed installation; a timer checks again
         val log = { m: String -> AppLog.write(context, m) }
+        val file = File(context.cacheDir, "update.apk")
         try {
-            // First ask which version the server has: download only a newer one.
             val offered = Net.plain.newCall(Request.Builder().url("${BuildConfig.SERVER_URL}/poc/apk/version").build()).execute().use { r ->
                 val text = r.body?.string().orEmpty().trim()
-                if (!r.isSuccessful) {
-                    log("Update: HTTP ${r.code} $text")
-                    return
-                }
+                if (!r.isSuccessful) throw IOException("HTTP ${r.code} $text")
                 JSONObject(text)
             }
-            val version = offered.getInt("versionCode")
-            if (version <= BuildConfig.VERSION_CODE) {
-                log("Update: the server has version $version, this is ${BuildConfig.VERSION_CODE}: nothing to do")
-                return
-            }
-            val expected = offered.getString("sha256")
+            val version = offered.optInt("versionCode")
+            if (version <= BuildConfig.VERSION_CODE) return true
             log("Update: version $version available (this is ${BuildConfig.VERSION_CODE}); downloading")
-
-            val file = File(context.cacheDir, "update.apk")
             val sum = MessageDigest.getInstance("SHA-256")
             Net.plain.newCall(Request.Builder().url("${BuildConfig.SERVER_URL}/poc/apk").build()).execute().use { r ->
-                if (!r.isSuccessful) {
-                    log("Update: HTTP ${r.code} ${r.body?.string().orEmpty().trim()}")
-                    return
-                }
+                if (!r.isSuccessful) throw IOException("HTTP ${r.code} ${r.body?.string().orEmpty().trim()}")
                 r.body!!.byteStream().use { input ->
                     file.outputStream().use { out ->
                         val buf = ByteArray(64 * 1024)
@@ -59,33 +94,46 @@ object Update {
                 }
             }
             val actual = sum.digest().joinToString("") { "%02x".format(it) }
-            if (actual != expected) {
-                log("Update: hash mismatch (got $actual, server said $expected; the build may have changed meanwhile): discarded")
-                file.delete()
-                return
+            if (actual != offered.optString("sha256")) {
+                log("Update: hash mismatch (the build may have changed meanwhile): discarded, trying again")
+                return false
+            }
+            // The version file and the APK are read separately: install only what really is newer, so a
+            // build caught halfway can't make the app reinstall itself over and over.
+            val inFile = context.packageManager.getPackageArchiveInfo(file.path, 0)?.longVersionCode
+            if (inFile == null || inFile <= BuildConfig.VERSION_CODE) {
+                log("Update: the downloaded APK is version $inFile, not newer: discarded, trying again")
+                return false
             }
             log("Update: downloaded ${file.length() / 1024} KB, hash OK; installing")
-
-            val installer = context.packageManager.packageInstaller
-            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
-                setAppPackageName(context.packageName)
-                if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
-            }
-            val id = installer.createSession(params)
-            installer.openSession(id).use { session ->
-                file.inputStream().use { input ->
-                    session.openWrite("app.apk", 0, file.length()).use { out ->
-                        input.copyTo(out)
-                        session.fsync(out)
-                    }
-                }
-                val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-                val status = Intent(context, StatusReceiver::class.java) // explicit: required for a mutable PendingIntent
-                session.commit(PendingIntent.getBroadcast(context, id, status, flags).intentSender)
-            }
-            file.delete()
+            install(context, file)
+            return true
         } catch (e: Exception) {
-            log("Update failed: ${describe(e)}")
+            if (logFailure) log("Update check failed: ${describe(e)}; retrying by itself, not logged again until it works")
+            return false
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun install(context: Context, file: File) {
+        val installer = context.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(context.packageName)
+            if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+        }
+        val id = installer.createSession(params)
+        installer.openSession(id).use { session ->
+            file.inputStream().use { input ->
+                session.openWrite("app.apk", 0, file.length()).use { out ->
+                    input.copyTo(out)
+                    session.fsync(out)
+                }
+            }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+            val status = Intent(context, StatusReceiver::class.java) // explicit: required for a mutable PendingIntent
+            installingSince = SystemClock.elapsedRealtime()
+            session.commit(PendingIntent.getBroadcast(context, id, status, flags).intentSender)
         }
     }
 
@@ -96,18 +144,31 @@ object Update {
             val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
             when (status) {
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                    AppLog.write(context, "Update: Android asks for confirmation")
                     @Suppress("DEPRECATION")
                     val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-                    confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let(context::startActivity)
+                    val screen = confirm?.component?.flattenToShortString() ?: confirm?.action
+                    AppLog.write(context, "Update: Android asks for confirmation (screen $screen); showing it")
+                    confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let { c ->
+                        runCatching { context.startActivity(c) }
+                            .onFailure { AppLog.write(context, "Update: the confirmation screen couldn't be shown: ${describe(it)}") }
+                    }
                 }
-                PackageInstaller.STATUS_SUCCESS -> AppLog.write(context, "Update: installed")
-                else -> AppLog.write(context, "Update: status $status ($message)")
+                PackageInstaller.STATUS_SUCCESS -> {
+                    installingSince = 0L
+                    AppLog.write(context, "Update: installed")
+                }
+                else -> {
+                    installingSince = 0L
+                    retryAt = SystemClock.elapsedRealtime() + RETRY_AFTER_MS
+                    AppLog.write(context, "Update: status $status ($message); trying again in 10 minutes")
+                    val app = context.applicationContext
+                    Handler(Looper.getMainLooper()).postDelayed({ check(app) }, RETRY_AFTER_MS + 1000)
+                }
             }
         }
     }
 
-    /** After an update Android doesn't restart the app; SPEC §11.12 wants it to. Does this work here? */
+    /** After an update Android doesn't restart the app; SPEC §11.12 wants it to. */
     class ReplacedReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             AppLog.write(context, "Updated to version ${BuildConfig.VERSION_CODE}; trying to start the app from the background")

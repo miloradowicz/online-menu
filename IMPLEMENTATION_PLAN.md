@@ -153,6 +153,13 @@ The findings go into the spec as one batch when P1 is complete.
   disappears. The 24 h run is postponed to later on 2026-12-05.
 - Store networks reboot nightly too (about 04:00), so this is a criterion for every TV, below and in
   P2 and P4, and a finding for the spec batch.
+- **Second TV model** (`t950s_be30ae`, 2026-12-05): reports Android 14, but its build fingerprint is a
+  MediaTek board's with an Android 9 build ID; 1280 × 720 panel; Keystore key in secure hardware (TEE);
+  neither permission screen exists, "Install unknown apps" is granted anyway. **Silent updates don't
+  work**: Android asked for confirmation on all 4 updates, also after the app had become its own
+  installer (the first sample: silent 4 of 4). The app restarted by itself after every update on both.
+- The PoC apps now update themselves and can be driven from the PoC server (`poc/README.md`): results
+  and reports no longer need anyone at the TV.
 
 **Pass criteria**
 - Request, signing and connection work on every TV model. Whether the key is in secure hardware is
@@ -248,8 +255,9 @@ Checked on each model, recorded as a matrix:
   decoder, preparation time, flash-free switch, the picture back at once after a restart. Sizes like
   1366 × 768 (not a multiple of 16): does the encoder accept them, or is padding needed?
 - A newer APK installs through PackageInstaller without anyone pressing a button (SPEC §11.12), and the
-  app restarts by itself. Recorded per model: is the first update after sideloading silent, and does a
-  one-time self-reinstall during setup make the later ones silent (SPEC §11.12)? On Android 11 the
+  app restarts by itself. Recorded per model: is the first update after sideloading silent, does the
+  one-time reinstall right after registration make the later ones silent, or does Android ask on every update
+  (as on the second TV model, P1) (SPEC §11.12)? On Android 11 the
   confirmation path (note, OK) works.
 - The "Install unknown apps" grant flow works.
 - The Android ID survives a reinstall signed with the same key.
@@ -513,7 +521,9 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - **T10.3** GUI App updates page (versions, TV counts).
 - **T10.4** TV: APK download with jitter and hash check (a dropped download is retried, never installed
   half-done), automatic silent installation as soon as it is verified, restart after the update; the
-  "Update available" note and OK only where Android insists on a confirmation.
+  "Update available" note and OK only where Android insists on a confirmation. Right after
+  registration (SPEC §11.12): the available update downloaded and installed at once, or else a one-time
+  reinstall; Android's dialog opens by itself.
 - **T10.6** App update plans (SPEC §11.12, §6.8):
   - admin-only plans with the default app plan, required on every TV; set in the Register dialog, TV
     edit, and for several TVs at once from the TV list; an app plan column and filter in the TV list;

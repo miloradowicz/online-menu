@@ -45,10 +45,13 @@ type Server struct {
 	reportsDir  string // where /poc/report saves the TVs' reports ("" = log only)
 	apkFile     string // served at /poc/apk for the P1.2 app's self-update
 
-	mu      sync.Mutex
-	records map[string]record                   // certificate fingerprint → record
-	streams map[string]map[chan string]struct{} // fingerprint → open SSE streams
-	tvs     map[string]*tvState                 // TV code → what the log knows (logging.go)
+	mu       sync.Mutex
+	records  map[string]record                   // certificate fingerprint → record
+	streams  map[string]map[chan string]struct{} // fingerprint → open SSE streams
+	tvs      map[string]*tvState                 // TV code → what the log knows (logging.go)
+	controls map[*controlConn]struct{}           // apps' open control streams (control.go)
+	waiting  map[string]waiter                   // command id → who waits for its result
+	apkSeen  int                                 // build version last seen by announceBuild
 
 	conns sync.Map // net.Conn → *connInfo, for the connection log
 }
@@ -63,6 +66,8 @@ func NewServer(p *PKI) *Server {
 		records:    map[string]record{},
 		streams:    map[string]map[chan string]struct{}{},
 		tvs:        map[string]*tvState{},
+		controls:   map[*controlConn]struct{}{},
+		waiting:    map[string]waiter{},
 	}
 }
 
@@ -93,6 +98,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /poc/report", s.handlePocReport)
 	mux.HandleFunc("GET /poc/apk", s.handlePocApk)
 	mux.HandleFunc("GET /poc/apk/version", s.handlePocApkVersion)
+	// PoC tooling: remote commands to the apps (control.go).
+	mux.HandleFunc("GET /poc/control", s.handleControl)
+	mux.HandleFunc("POST /poc/command", s.handleCommand)
+	mux.HandleFunc("POST /poc/result", s.handleResult)
+	mux.HandleFunc("GET /poc/tvs", s.handleTVs)
 	return s.logRequests(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Server-Time", s.serverTime())
 		mux.ServeHTTP(w, r)
@@ -333,7 +343,7 @@ func (s *Server) handlePocReport(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	slog.Info("report received", "file", name, "bytes", len(body), "from", r.RemoteAddr)
-	w.WriteHeader(http.StatusNoContent)
+	_, _ = io.WriteString(w, name) // the app shows which file it became
 }
 
 // handlePocApk serves the latest built APK with its SHA-256, which the app checks before installing
@@ -359,6 +369,17 @@ func (s *Server) handlePocApkVersion(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no_apk")
 		return
 	}
+	version, err := s.apkVersion()
+	if err != nil {
+		writeError(w, http.StatusNotFound, "no_version")
+		return
+	}
+	sum := sha256.Sum256(data)
+	writeJSON(w, http.StatusOK, map[string]any{"versionCode": version, "sha256": hex.EncodeToString(sum[:])})
+}
+
+// apkVersion reads the build's version code from its output-metadata.json, next to the APK.
+func (s *Server) apkVersion() (int, error) {
 	var meta struct {
 		Elements []struct {
 			VersionCode int    `json:"versionCode"`
@@ -369,12 +390,13 @@ func (s *Server) handlePocApkVersion(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = json.Unmarshal(raw, &meta)
 	}
-	if err != nil || len(meta.Elements) != 1 || meta.Elements[0].OutputFile != filepath.Base(s.apkFile) {
-		writeError(w, http.StatusNotFound, "no_version")
-		return
+	if err == nil && (len(meta.Elements) != 1 || meta.Elements[0].OutputFile != filepath.Base(s.apkFile)) {
+		err = fmt.Errorf("output-metadata.json doesn't describe %s", filepath.Base(s.apkFile))
 	}
-	sum := sha256.Sum256(data)
-	writeJSON(w, http.StatusOK, map[string]any{"versionCode": meta.Elements[0].VersionCode, "sha256": hex.EncodeToString(sum[:])})
+	if err != nil {
+		return 0, err
+	}
+	return meta.Elements[0].VersionCode, nil
 }
 
 // --- Records on disk, so a server restart keeps registered TVs (and P1.2 can test reconnects). ---

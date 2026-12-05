@@ -9,6 +9,14 @@ the answer.
 - **A failure goes back to the user** for a decision before any milestone that depends on it.
 - Pieces that work well are **rewritten properly, with tests,** in their milestone, not copied over.
 - Generated keys and certificates stay out of Git (`.gitignore`).
+- **PoC apps on the TVs** (agreed 2026-12-05); `p1-tv/` shows how:
+  - **update themselves**: they learn of a newer build from the PoC server, install it and restart, with
+    nobody pressing anything. The only exception is a confirmation Android insists on: the first update
+    after a USB install, and on some models every update (`Update.kt`);
+  - **follow the spec's network rules**: everything starts and reconnects by itself, with backoff and
+    jitter, and nothing is polled (SPEC §1.4, §10.5);
+  - **can be driven from the PoC server**: every action that needs nobody looking at the screen runs
+    remotely, results and reports included (`Control.kt`, `../p1-mtls/control.go`).
 
 | Folder | PoC | Question |
 |---|---|---|

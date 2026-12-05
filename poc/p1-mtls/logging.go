@@ -162,7 +162,7 @@ func (s *Server) logRequests(next http.Handler) http.Handler {
 		if rec.status == 0 {
 			rec.status = http.StatusOK
 		}
-		if r.URL.Path == "/v1/events" && rec.status == http.StatusOK {
+		if (r.URL.Path == "/v1/events" || r.URL.Path == "/poc/control") && rec.status == http.StatusOK {
 			return
 		}
 		attrs := []any{"method", r.Method, "path", r.URL.RequestURI(), "status", rec.status, "bytes", rec.bytes,
@@ -345,6 +345,7 @@ func (s *Server) watch(addresses *addressWatch, statusEvery time.Duration) {
 		case <-check.C:
 			addresses.check(false)
 			s.warnAbsent()
+			s.announceBuild()
 		case <-status.C:
 			s.logStatus()
 		}

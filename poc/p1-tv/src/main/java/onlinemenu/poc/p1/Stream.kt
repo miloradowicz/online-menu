@@ -13,10 +13,18 @@ import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 /**
+ * Every retry in the app (SPEC §10.5): about 1, 2, 5, 10 s, then every 30–60 s, plus up to 50 % random
+ * jitter, so a restarting server isn't hit by all TVs at once.
+ */
+fun retryDelay(attempt: Int): Long {
+    val base = listOf(1, 2, 5, 10).getOrElse(attempt) { 30 + Random.nextInt(31) } * 1000L
+    return base + Random.nextLong(base / 2 + 1)
+}
+
+/**
  * The main SSE stream (SPEC §10.2, §10.5): heartbeats carry the server time; no data for 75 s
- * (2.5 heartbeats) = dead connection; reconnect with backoff 1, 2, 5, 10 s, then 30–60 s, plus
- * jitter. A "revoked" event or answer stops it for good; so does "unknown".
- * All state is touched on the main thread only.
+ * (2.5 heartbeats) = dead connection; reconnect with [retryDelay]. A "revoked" event or answer stops it
+ * for good; so does "unknown". All state is touched on the main thread only.
  */
 class Stream(private val log: (String) -> Unit, private val changed: () -> Unit) {
     private val main = Handler(Looper.getMainLooper())
@@ -120,8 +128,7 @@ class Stream(private val log: (String) -> Unit, private val changed: () -> Unit)
 
     private fun retry() {
         if (!running) return
-        val base = listOf(1, 2, 5, 10).getOrElse(attempt) { 30 + Random.nextInt(31) } * 1000L
-        val delay = base + Random.nextLong(base / 2 + 1)
+        val delay = retryDelay(attempt)
         attempt++
         log("Reconnecting in %.1f s".format(delay / 1000.0))
         main.postDelayed({ if (running) connect() }, delay)

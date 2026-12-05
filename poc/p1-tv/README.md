@@ -21,12 +21,38 @@ built in; rebuild after either changes.
 | Register / Register (2 min) | Keystore key (if none) → certificate request (Bouncy Castle) → `/v1/register` → certificate stored in the Keystore entry. Compares the server's code with the TV's own. "2 min" asks for a short-lived certificate, to see an expired client certificate |
 | Check state / Time | `/v1/state` (client certificate) / `/v1/time` |
 | Delete key | Deletes the key and certificate |
-| Stream on/off | SSE with a 75 s dead-connection timeout and reconnect backoff; counts heartbeats, failures and connected time |
+| Stream on/off | SSE with a 75 s dead-connection timeout and reconnect backoff; counts heartbeats, failures and connected time. **Starts by itself** whenever the TV has a certificate (app start, after an update, after registering), unless switched off; switched off, it stays off until switched on |
 | Overlay settings / Install settings | Opens the two permission screens |
 | Send report | Diagnostics, stream statistics and the log to `/poc/report` (saved under `../p1-mtls/pki/reports/`) |
-| Update app | Asks `/poc/apk/version`; if the server's build is newer, downloads `/poc/apk`, checks its SHA-256 and installs it through PackageInstaller. The first update after a USB install asks for confirmation, later ones are silent; the app restarts itself |
 | Resolution test | PoC P5: a full-screen test pattern in a normal view (mode 1), then on a SurfaceView with a buffer of the panel's size behind the window (2) and on top of it (2b), then encoded on the TV as H.264 and decoded onto a SurfaceView, the video layer (3). OK or ► next mode, ◄ previous, Back leaves |
 | Clear log | Empties the log |
+
+**Remote control** (PoC tooling, not part of the design under test): while it runs, the app keeps a
+second stream open, `/poc/control`, without a client certificate (so it works before registration and
+after revocation), identified by the TV's Android ID. Through it the PoC server runs every action that
+needs nobody looking at the screen, and gets each result back. Only from the server's own machine:
+```
+curl -k https://localhost:8443/poc/tvs                                    # apps connected now
+curl -k -X POST "https://localhost:8443/poc/command?tv=all&do=report"      # run an action, wait for results
+```
+`tv=` is an Android ID (or its first 4 or more characters), a TV code, or `all`; `wait=` (default `60s`)
+is how long to wait for results. Actions: `diagnostics`, `register`, `register-2min`, `state`, `time`,
+`delete-key`, `stream-on`, `stream-off`, `stream` (its statistics), `report` (the answer names the saved
+file), `update`, `clear-log`; any other name answers with this list. The Resolution test and the two
+settings screens stay on the remote control in someone's hand.
+
+**Updates itself** (no button, no polling): whenever the control stream opens, and whenever the server
+announces a new build on it (the server notices one within 10 s), the app asks `/poc/apk/version`. If
+the server's build is newer, it downloads `/poc/apk`, checks its SHA-256 and version, installs it
+through PackageInstaller and restarts itself. Where Android insists on a confirmation, someone presses
+OK: on the first sample only for the first update after a USB install, later ones are silent; on the
+second TV (`t950s_be30ae`) on **every** update (4 of 4, 2026-12-05). A failed check is retried with the
+usual backoff; a declined or failed installation is tried again after 10 minutes. The log records which
+confirmation screen Android asked for, and when something covered the app and for how long.
+
+**Network rules** as in SPEC §1.4 and §10.5: both streams reconnect by themselves, with backoff (about
+1, 2, 5, 10 s, then 30–60 s) plus jitter; nothing is polled. An outage of the control stream or of the
+update check is logged once, and again when it ends.
 
 The log is kept in a file, so it survives the app being closed, killed or updated. It also records why the
 previous process ended (crash, killed by the system, update), any crash's stack trace, every change of the
@@ -39,9 +65,12 @@ certificate, the intermediate's server-only role, and expiry only, against the l
 ## Test procedure (P1.3)
 Server options in brackets, run from `../p1-mtls` with `p1mtls -hosts <PC address> …`.
 
+Steps 1–5 and 8–9 need nobody at the TV: they can be run with `/poc/command` (`report`, `register`,
+`state`, `delete-key`, `register-2min`).
+
 1. Start the app → **Send report** (P0's facts).
-2. **Register** → codes match, certificate stored → **Check state**: `HTTP 200`.
-3. **Stream on** → heartbeats every 30 s. Stop the server for a minute, start it again → reconnects.
+2. **Register** → codes match, certificate stored, the stream starts by itself → **Check state**: `HTTP 200`.
+3. Stream on (by itself) → heartbeats every 30 s. Stop the server for a minute, start it again → reconnects.
 4. Revoke (`POST /poc/revoke?code=…`) → the stream gets `revoked` and stops; **Check state**: `403 revoked`.
    **Delete key**, **Register** again. Forget (`/poc/forget`) → `403 unknown`.
 5. **Register (2 min)**, wait 2 minutes → **Check state** fails in the handshake (what Android reports).
