@@ -16,25 +16,38 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.os.SystemClock
+import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * PoC P5 (IMPLEMENTATION_PLAN.md): can the app show an image at the panel's full resolution on a TV
  * whose interface runs at 1280 × 720? The same test pattern, drawn in turn by
  *   1  a normal view (at the interface's resolution: the baseline),
  *   2  a SurfaceView whose buffer has the panel's size (behind the window, Android's default),
- *   2b the same SurfaceView drawn on top of the window (may land on another hardware layer).
+ *   2b the same SurfaceView drawn on top of the window (may land on another hardware layer),
+ *   3  the pattern encoded as video on the TV and decoded onto a SurfaceView (the video layer).
  * Judged by eye: at real full resolution the 1-pixel lines are even and crisp; scaled up they form
  * uneven stripes, scaled down they turn grey or show moiré.
- * Remote: OK or ► next mode, ◄ previous, Back leaves.
+ * Remote: OK or ► next mode, ◄ previous, Back leaves; in mode 3, ▲ / ▼ swap between pictures A and B.
+ * The activity reopens in the mode last shown.
  */
 class ResolutionActivity : Activity() {
-    private val modes = listOf("1", "2", "2b")
+    private val modes = listOf("1", "2", "2b", "3")
     private var mode = 0
+    private val pictures = arrayOfNulls<VideoFrame.Encoded>(2)
+    private var video: VideoMode? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        show(0)
+        // Reopens in the mode last shown, so a restart lands straight back in mode 3.
+        show(getPreferences(MODE_PRIVATE).getInt("mode", 0))
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -49,12 +62,127 @@ class ResolutionActivity : Activity() {
         KeyEvent.KEYCODE_DPAD_LEFT -> {
             show(mode - 1); true
         }
+        KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+            video?.swap(fresh = keyCode == KeyEvent.KEYCODE_DPAD_DOWN); true
+        }
         else -> super.onKeyDown(keyCode, event)
     }
 
     private fun show(index: Int) {
         mode = (index + modes.size) % modes.size
-        setContentView(if (mode == 0) PatternView(this) else panelSurface(onTop = mode == 2))
+        getPreferences(MODE_PRIVATE).edit().putInt("mode", mode).apply()
+        video = if (mode == 3) VideoMode() else null
+        setContentView(
+            when (mode) {
+                0 -> PatternView(this)
+                3 -> video!!.view
+                else -> panelSurface(onTop = mode == 2)
+            },
+        )
+    }
+
+    /**
+     * Mode 3: pictures A and B, each encoded once and saved to a file (so a restart only loads them), then
+     * decoded onto a plain SurfaceView. ▲ swaps on the same decoder, ▼ on a new decoder. Everything runs
+     * on one worker thread, in order.
+     */
+    private inner class VideoMode : SurfaceHolder.Callback {
+        private val note = TextView(this@ResolutionActivity).apply {
+            setTextColor(Color.WHITE)
+            setBackgroundColor(0xC0000000.toInt())
+            textSize = 18f
+            setPadding(30, 20, 30, 20)
+            text = "Mode 3: preparing…"
+        }
+        val view: View = FrameLayout(this@ResolutionActivity).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(SurfaceView(context).also { it.holder.addCallback(this@VideoMode) })
+            addView(note, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM))
+        }
+        private val stopped = AtomicBoolean(false)
+        private var worker: ExecutorService? = null
+        private var player: VideoFrame.Player? = null
+        private var showing = 0 // 0 = A, 1 = B
+
+        private fun say(s: String) {
+            AppLog.write(this@ResolutionActivity, "Resolution test: Mode 3: $s")
+            runOnUiThread { note.text = "Mode 3: $s"; note.visibility = View.VISIBLE }
+        }
+
+        private fun hideNoteSoon() = note.postDelayed({ note.visibility = View.GONE }, 4000)
+
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            stopped.set(false)
+            val w = Executors.newSingleThreadExecutor().also { worker = it }
+            w.execute {
+                try {
+                    val t0 = SystemClock.elapsedRealtime()
+                    val first = picture(showing)
+                    val p = VideoFrame.Player(holder.surface, { stopped.get() }) { say(it) }.also { player = it }
+                    val ms = p.play(first, fresh = true)
+                    say("picture ${letter(showing)} on screen ${SystemClock.elapsedRealtime() - t0} ms after the surface appeared (first frame decoded in $ms ms). ▲ swap, same decoder · ▼ swap, new decoder")
+                    runOnUiThread { hideNoteSoon() }
+                    picture(1 - showing) // prepare the other one in the background
+                } catch (t: Throwable) {
+                    say("failed: ${describe(t)}")
+                }
+            }
+        }
+
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            stopped.set(true)
+            val w = worker ?: return
+            runCatching { w.submit { player?.release(); player = null }.get(5, TimeUnit.SECONDS) }
+            w.shutdown()
+            worker = null
+        }
+
+        fun swap(fresh: Boolean) {
+            val w = worker ?: return
+            val pressed = SystemClock.elapsedRealtime()
+            w.execute {
+                try {
+                    val next = 1 - showing
+                    val e = picture(next)
+                    val p = player ?: return@execute
+                    val ms = p.play(e, fresh)
+                    showing = next
+                    say("swapped to ${letter(next)} on ${if (fresh) "a new" else "the same"} decoder: first frame $ms ms after decoding began, ${SystemClock.elapsedRealtime() - pressed} ms after the key")
+                    runOnUiThread { hideNoteSoon() }
+                } catch (t: Throwable) {
+                    say("swap failed: ${describe(t)}")
+                }
+            }
+        }
+
+        private fun letter(i: Int) = if (i == 0) "A" else "B"
+
+        /** Memory → file → encode (and save). Worker thread only. */
+        private fun picture(i: Int): VideoFrame.Encoded {
+            pictures[i]?.let { return it }
+            val file = File(filesDir, "p5/picture-${letter(i)}-${BuildConfig.VERSION_CODE}.bin")
+            val t0 = SystemClock.elapsedRealtime()
+            VideoFrame.load(file)?.let {
+                say("picture ${letter(i)} loaded from its file in ${SystemClock.elapsedRealtime() - t0} ms (${file.length() / 1024} KB)")
+                pictures[i] = it
+                return it
+            }
+            say("encoding picture ${letter(i)}…")
+            val (w, h) = panelSize()
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            drawPattern(
+                Canvas(bmp), w, h,
+                "Mode 3: video layer, picture ${letter(i)}, frame $w × $h, ${VideoFrame.encoderName()} (window ${windowSize()})",
+                big = letter(i),
+            )
+            val e = VideoFrame.encode(bmp)
+            VideoFrame.save(e, file)
+            say("picture ${letter(i)}: ${e.info}; saved")
+            pictures[i] = e
+            return e
+        }
     }
 
     /** The panel's size in landscape, from the display mode (1920 × 1080 on the sample). */
@@ -105,7 +233,7 @@ class ResolutionActivity : Activity() {
  * fractions of the height, so text has the same physical size in every mode and only the sharpness
  * differs.
  */
-fun drawPattern(c: Canvas, w: Int, h: Int, title: String) {
+fun drawPattern(c: Canvas, w: Int, h: Int, title: String, big: String? = null) {
     c.drawColor(Color.BLACK)
     val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     fun label(s: String, x: Float, y: Float, size: Float) {
@@ -117,7 +245,10 @@ fun drawPattern(c: Canvas, w: Int, h: Int, title: String) {
     val header = h / 7
     label(title, w * 0.01f, h * 0.045f, h * 0.035f)
     label("Full resolution: the fine lines are even and crisp. Scaled: uneven stripes, grey, or moiré.", w * 0.01f, h * 0.085f, h * 0.025f)
-    label("OK / ► next mode   ◄ previous   Back leaves", w * 0.01f, h * 0.12f, h * 0.025f)
+    label(
+        "OK / ► next mode   ◄ previous   Back leaves" + if (big != null) "   ▲ swap (same decoder)   ▼ swap (new decoder)" else "",
+        w * 0.01f, h * 0.12f, h * 0.025f,
+    )
 
     // Six tiles: 3 columns × 2 rows.
     val margin = h / 60
@@ -148,6 +279,8 @@ fun drawPattern(c: Canvas, w: Int, h: Int, title: String) {
         label("Плов 250 сом · Лагман 220 · Манты 5 шт 180 · Kymyz 0.5 l 90", t.left.toFloat(), y, size)
         y += size * 1.6f
     }
+    // Mode 3's picture letter, large in the empty part of the text tile, so a swap is obvious.
+    if (big != null) label(big, t.left + t.width() * 0.4f, t.bottom - h * 0.02f, h * 0.2f)
 
     // Thin concentric circles: smooth at full resolution, moiré when scaled.
     val r = tile(2, 1)

@@ -69,7 +69,7 @@ Details code needs. Agreed (Q7) and recorded in SPEC §1.3, §5.1, §9.2 and §1
 | R4 | TV firmware stops the foreground service, blocks start on boot, or sends no screen-off signal. **More likely on off-brand firmware** (Q2). **Seen on the sample (2026-12-04)**: an app that leaves the screen is killed within about a second ("too many cached processes") | TVs go offline or stay hidden | P0, PoC P2 |
 | R11 | The off-brand sample runs an Android older than 11 (spec minimum), plain Android instead of Android TV, or hides the "Display over other apps" / "Install unknown apps" settings | Spec §11.1 / §11.2 assumptions | P0 (inside the P1.2 app) |
 | R12 | **No adb on the TVs** (apps are sideloaded from a USB drive or the web, 2026-12-04). SPEC §11.14 names adb as the fallback for granting the two permissions; if a TV hides either settings screen, there is no fallback | A TV model can't get the permissions it needs | P0 (inside the P1.2 app) checks both screens; result goes to SPEC |
-| R13 | **The firmware draws apps at 1280 × 720 on a 1920 × 1080 panel** (sample, 2026-12-04): the whole interface is scaled up, so menu text loses detail | Menus hard to read: a core requirement | PoC P5, next after P1 |
+| R13 | **The firmware draws apps at 1280 × 720 on a 1920 × 1080 panel** (sample, 2026-12-04): the whole interface is scaled up, so menu text loses detail | Menus hard to read: a core requirement | **Resolved by P5** (2026-12-05): the TV encodes each picture and shows it through the video layer at the panel's resolution (SPEC §11.7). Still checked per model in P2 |
 | R5 | Store networks block port 8443, **inspect TLS** (breaks client certificates), or cut idle connections | TVs can't connect, or reconnect constantly | PoC P4, **deferred**: no public host or store available now (Q3). Until then, ask the stores' network contacts about port 8443 and TLS inspection |
 | R6 | Assigning Entra groups to app roles needs Entra ID P1 or P2 | — | **Resolved**: the tenant has P1 (Q1). P3 still checks the flow |
 | R7 | The Avast APK libraries are unmaintained (SPEC §14.2, "to verify") | Fall back to `apksigner` with Java in the image | Start of M10 |
@@ -179,7 +179,41 @@ checkerboard, small text) in turn:
 
 **Status (2026-12-05)**: modes 1 and 2 built into the P1 app (poc/p1-tv/, "Resolution test"), with a
 variant 2b: the SurfaceView on top of the window instead of behind it, since that may put it on another
-hardware layer. Not yet run.
+hardware layer. **Run on 2026-12-05**:
+- The sample has no "UI resolution" setting: not an option.
+- Mode 1 is drawn at 1280 × 720 and shows the scaling artifacts expected from 720p scaled up to the panel.
+- Modes 2 and 2b really got a 1920 × 1080 buffer (log), but **look worse than mode 1**. The firmware
+  composes the whole screen at 720p, so the buffer is scaled down and then up again.
+- Mode 3 (video layer) built: the pattern is encoded on the TV as a 15-frame H.264 clip at the
+  panel's size, then decoded onto a SurfaceView. **First run: the sharpest of all modes**. The 1-px lines
+  have an even pitch, so the video layer reaches the panel at full resolution. The remaining artifacts
+  start exactly at the first pattern row, even on the frame line at the edge: that is the encoder running
+  out of bits, not scaling. Rebuilt with 1 frame/s (the whole 40 Mbit/s per frame), 10 refining frames
+  and a quantiser cap of 12 where Android supports it. **Second run**: the key frame grew from about 52
+  KB to 588 KB (the refining frames were empty: nothing left to add), encoding took 6.5 s, and it looked
+  **no different**. So compression isn't the limit; the remaining texture is most likely the panel's own
+  pixel structure and camera moiré (curved bands). Decoder: `c2.amlogic.avc.decoder`, 1920 × 1080 without
+  cropping; encoder: Android's software `c2.android.avc.encoder` (no hardware encoder found).
+- On closer look (photos, 2026-12-05) the distortion appears **only on the screen lines that run through
+  the first pattern row** (1-px lines and checkerboard), even on the frame line at the left edge; the
+  second row (2-px lines, text, circles) leaves the frame line clean. Most likely the TV's own picture
+  processing on the video plane (noise reduction, sharpness, deinterlacing react to alternating 1-px
+  patterns), not our pipeline. To try: sharpness 0, noise reduction off, a PC / Game / Standard picture
+  mode. Text, circles and 2-px lines, i.e. real menu content, look clean: **sharpness criterion met**.
+- Still open for the pass criteria: replacing the image without a black flash or delay, and surviving an
+  app restart. Built: mode 3 with pictures A and B (▲ swap on the same decoder, ▼ on a new one, times
+  logged), clips saved to files and loaded after a restart, the test reopening in the last mode. **Run on
+  2026-12-05: no black flash in any case.** Swap on the same decoder: picture on screen 170–310 ms after
+  the key; on a new decoder 460–1010 ms. After a restart: clip loaded from its file in 46 ms, picture on
+  screen about 1 s after the screen appeared.
+
+**Result (2026-12-05): P5 passes** on the sample. Menus can be shown at the panel's full resolution
+through the hardware video decoder, swapped without a flash, and restored quickly after a restart.
+Encoding a picture on the TV takes 6–10 s (software encoder only). **Decided 2026-12-05**: the TVs
+encode themselves, according to their capabilities, in the background, once per image; the result is
+persisted and shown at once on later starts (SPEC §11.7). Seen on the way, for P2: after standby the app was **not reopened
+automatically** (the PoC app has no start-on-wake), and starting it was slow and sluggish at first; the
+log showed no network at its start.
 
 Judged by eye on the TV (no screenshots without adb): at real 1080p the lines are crisp and even;
 scaled from 720p they blur or form stripes.
@@ -202,6 +236,9 @@ Checked on each model, recorded as a matrix:
   15-minute timer. On Android 15 this checks R3. If it fails, try the known workaround (briefly showing
   an overlay window) and bring the result to you.
 - The resolution the app can draw at, compared with the physical panel (e.g. on a 4K TV).
+- The video-layer display (SPEC §11.7, from P5) on each model: full panel resolution, which encoder and
+  decoder, preparation time, flash-free switch, the picture back at once after a restart. Sizes like
+  1366 × 768 (not a multiple of 16): does the encoder accept them, or is padding needed?
 - A newer APK installs through PackageInstaller without anyone pressing a button (SPEC §11.12), and the
   app restarts by itself. Recorded per model: is the first update after sideloading silent, and does a
   one-time self-reinstall during setup make the later ones silent (O14)? On Android 11 the
@@ -212,6 +249,9 @@ Checked on each model, recorded as a matrix:
 - After the network goes down and comes back (router reboot, as every night in the stores), the TV
   rejoins the Wi-Fi by itself and the app reconnects: with the menu in front, with another app in
   front, and in standby.
+- What standby is on each model: the app kept running, or ended (on the sample, 2026-12-05, the app was
+  gone after standby and starting it was slow at first). The menu must come back by itself after a wake,
+  and quickly: measure the time from wake to menu, also with the video-layer display from P5.
 
 **Pass criteria**: every cell of the matrix passes, or has an agreed workaround or an agreed
 limitation, e.g. "model X goes offline in standby".
@@ -381,13 +421,12 @@ tests" are the table-driven tests built from SPEC §6.7.
   renewal, APK. This becomes the contract M9 builds against.
 - **T7.2** SSE hub: connections by TV and fingerprint, heartbeats, events after commit, closing on
   revocation, re-key and expiry; online/offline and last seen.
-- **T7.3** Re-check; conditional downloads (304, ETag, refused, "none"); reports (draw resolution,
-  permissions, screen state, app version) compared on the server.
+- **T7.3** Re-check; conditional downloads (304, ETag, refused, "none"); reports (display resolution,
+  display path, permissions, screen state, app version) compared on the server.
 - **T7.4** TV operations: rename, description, move, rotation (same and other orientation), language,
   assign and unassign, archive, un-archive, revoke, delete (archived and expired), re-key / Replace
-  certificate (disabled while connected). The TV's menu plan: pending slot changes released at its
-  plan's time, and the discard rules for moves, rotation, archive and revocation. Op-reference tests
-  **with events**, including events sent at a release.
+  certificate (disabled while connected). Slot changes take effect at once (TVs have no menu plan).
+  Op-reference tests **with events**, including events sent when a slot's pending version is released.
 - **T7.5** The TV effects left pending in M3 and M5: store archive cascade, moves unassigning slots, slot
   delete blocked by active TVs, placeholder events.
 - **T7.6** Renewal (pending renewal, replacement after first use, lost replies), the expiry scheduler,
@@ -401,7 +440,9 @@ tests" are the table-driven tests built from SPEC §6.7.
 
 ### M8 — TV pages in the GUI
 - **T8.1** TV list with filters and inactive states.
-- **T8.2** TV detail: display, serving info, device, permissions, re-key box, history. Edit dialog with
+- **T8.2** TV detail: display, serving info, device, permissions, re-key box, history. Display path
+  (reported) and the Admins' display path setting (automatic / normal view); the Needs attention entry
+  for TVs reporting normal view while set to automatic. Edit dialog with
   the store-change and orientation rules.
 - **T8.3** Slot pages completed: TVs tab, fallback warnings.
 - **T8.4** Playwright with `tvsim`: register, assign, change rotation, archive, revoke.
@@ -419,7 +460,11 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - **T9.4** Main connection: SSE, backoff and jitter, time endpoint, re-check, conditional downloads into
   temporary files with hash checks, DataStore state, wiping.
 - **T9.5** Display: rotation, fitting, the overlay, the text fallback, decision order (SPEC §11.6),
-  per-TV language (en/ru/ky).
+  per-TV language (en/ru/ky). Prepared pictures through the video layer (SPEC §11.7), built from P5:
+  drawing at the display size, encoding in the background while the current picture stays up, the
+  flash-free switch on the same decoder, persisted results shown at once on every start, preparing again
+  on a rotation change, padding for sizes the encoder refuses, the normal-view fallback (also for a single
+  picture that fails to prepare), the Admin's display path setting, and the display path in the reports.
 - **T9.6** Foreground service, boot start, screen on/off, the 15-minute return, reports. Built from P2.
 - **T9.7** Renewal and expiry by server time; revocation; "unknown".
 - **T9.8** Manual checklist (SPEC §14.7) on every TV model.

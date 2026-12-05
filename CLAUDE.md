@@ -25,9 +25,13 @@ full-screen; a Go server with PostgreSQL; a React admin GUI behind Caddy.
 
 ## Invariants that must never be broken
 - **The server decides, the TV follows.** The TV deduces nothing from names or rotations; "changed" =
-  download then swap, drops only on the server's signal. The TV reports facts about itself
-  (resolution, permissions, screen state, app version) and stores or compares nothing; the server
-  compares. Exceptions: the TV's own certificate renewal and expiry, and the time endpoint (§10, §11).
+  download, prepare, then swap; drops only on the server's signal. The TV reports facts about itself
+  (resolution, display path, permissions, screen state, app version) and stores or compares nothing
+  about them; the server compares. Its caches (image files with their hashes, prepared pictures) only
+  save work: whether to reuse one is the TV's only local decision. Exceptions: the TV's own certificate
+  renewal and expiry, and the time endpoint (§10, §11).
+- **Unstable networks are normal** (hard requirement): everything reconnects by itself, a dropped
+  connection loses nothing, and no feature depends on the network being up at a given time (§1.4).
 - **Server time only** on the TV: the server chain is checked by expiry only, never "not before",
   never against the TV's clock (§9.3, §9.4).
 - **Only certificates on record** are accepted; "revoked" and "unknown" are explicit answers (§9.2).

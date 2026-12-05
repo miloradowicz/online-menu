@@ -25,7 +25,7 @@ built in; rebuild after either changes.
 | Overlay settings / Install settings | Opens the two permission screens |
 | Send report | Diagnostics, stream statistics and the log to `/poc/report` (saved under `../p1-mtls/pki/reports/`) |
 | Update app | Asks `/poc/apk/version`; if the server's build is newer, downloads `/poc/apk`, checks its SHA-256 and installs it through PackageInstaller. The first update after a USB install asks for confirmation, later ones are silent; the app restarts itself |
-| Resolution test | PoC P5: a full-screen test pattern in a normal view (mode 1), then on a SurfaceView with a buffer of the panel's size behind the window (2) and on top of it (2b). OK or ► next mode, ◄ previous, Back leaves |
+| Resolution test | PoC P5: a full-screen test pattern in a normal view (mode 1), then on a SurfaceView with a buffer of the panel's size behind the window (2) and on top of it (2b), then encoded on the TV as H.264 and decoded onto a SurfaceView, the video layer (3). OK or ► next mode, ◄ previous, Back leaves |
 | Clear log | Empties the log |
 
 The log is kept in a file, so it survives the app being closed, killed or updated. It also records why the
@@ -64,5 +64,16 @@ from the output mode, and note it. Then **Resolution test**, in each mode from a
 - **Thin circles**: smooth, or with moiré patterns.
 - **The frame at the edge**: all four sides visible, or the image is cropped.
 
-Mode 1 is the baseline (720p on the sample). P5 passes if mode 2 or 2b looks clearly sharper than
-mode 1; if neither does, the next step is the video layer (`IMPLEMENTATION_PLAN.md`, P5).
+Mode 1 is the baseline (720p on the sample). P5 passes if a mode looks clearly sharper than mode 1. On
+the sample, modes 2 and 2b looked worse (2026-12-05).
+
+Mode 3 encodes the pattern once when first opened (a few seconds; a note shows progress), then shows the
+decoded frame; the log records the encoder, decoder and frame size. H.264 compression may soften the
+1-px checkerboard slightly even at full resolution: judge mainly the lines and the text.
+
+Mode 3 has two pictures, A and B (a large letter shows which). **▲** swaps on the same decoder (the old
+picture should stay up until the new one is decoded), **▼** swaps on a new decoder; watch for a black
+flash and note how quick each is (the log has the times). Both pictures are saved to files once encoded,
+and the test screen reopens in the mode last shown. To test a restart: in mode 3 press Home (the
+firmware closes the app), open the app again → Resolution test: mode 3 should come back within about a
+second, loaded from the files. Also turn the TV off (standby) and on while mode 3 is showing.
