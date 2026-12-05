@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft for review (2026-12-04), updated with the answers to Q1–Q7 (§6). Nothing here is implemented yet. |
+| **Status** | Draft for review (2026-12-04), updated with the answers to Q1–Q7 (§6) and with the spec's additions of 2026-12-05 (update plans, video-layer display, unstable networks). PoCs P1.1 and P5 done; no milestone implemented yet. |
 | **Behaviour** | `docs/SPEC.md` is the only full record; `CLAUDE.md` is the working guide. This plan changes no decision in them. Where it needs one, it asks (§6). |
 | **Technology** | As agreed in SPEC §14. |
 
@@ -14,12 +14,16 @@ Rules for the plan:
 - **The spec's tables are the tests**: the operation reference (SPEC §6.7), the TV reactions (§10.6) and
   the start-up table (§11.5) become table-driven tests in the milestone that implements them.
 - **No speculative structure**: a folder, package or abstraction is created when the first task needs it.
+- **Unstable networks are normal** (SPEC §1.4, a hard requirement): every milestone that touches the TV
+  protocol tests dropped connections, at any moment of every exchange (registration, stream, re-check,
+  download, renewal, APK download), and its acceptance includes recovering without anyone touching
+  the TV. `tvsim` gets a mode that drops connections at random.
 
 ---
 
 ## 1. Assessment
 
-### 1.1 Repository today
+### 1.1 Repository at the start (2026-12-04)
 - Two files: `CLAUDE.md` (~70 KB) and `docs/SPEC.md` (~2,000 lines); 12 commits on `main`.
 - No GitHub remote yet, no `.gitignore`, no `.gitattributes` (Git warns that line endings will change to
   CRLF on this Windows machine), no README, no code.
@@ -52,8 +56,11 @@ Details code needs. Agreed (Q7) and recorded in SPEC §1.3, §5.1, §9.2 and §1
 - **One server instance.** The SSE hub, rate limits, online state and timers live in memory, in one
   process. This matches SPEC §1.3; a second instance would need a redesign.
 - **Background jobs**: one in-process scheduler, running every minute: certificate expiry, deletion of
-  revoked records, request expiry (7 days), offline marking (5 minutes).
-- **Start-up order**: migrations → certificate-journal replay → listeners open.
+  revoked records, request expiry (7 days), offline marking (5 minutes), and update plan releases
+  (menu and app; all releases due at the same moment in one transaction, SPEC §6.8).
+- **Start-up order**: migrations → certificate-journal replay → overdue plan releases (a one-off plan
+  whose time passed while the server was down fires once; missed recurring times count as one) →
+  listeners open. TVs then learn the new state through their re-check on reconnect.
 - **Events**: each operation returns the SSE events it causes; they are published after its transaction
   commits. No event-bus abstraction.
 - **Errors**: every API error is `{code, params}`, rendered by the GUI (SPEC §11.13).
@@ -70,6 +77,7 @@ Details code needs. Agreed (Q7) and recorded in SPEC §1.3, §5.1, §9.2 and §1
 | R11 | The off-brand sample runs an Android older than 11 (spec minimum), plain Android instead of Android TV, or hides the "Display over other apps" / "Install unknown apps" settings | Spec §11.1 / §11.2 assumptions | P0 (inside the P1.2 app) |
 | R12 | **No adb on the TVs** (apps are sideloaded from a USB drive or the web, 2026-12-04). SPEC §11.14 names adb as the fallback for granting the two permissions; if a TV hides either settings screen, there is no fallback | A TV model can't get the permissions it needs | P0 (inside the P1.2 app) checks both screens; result goes to SPEC |
 | R13 | **The firmware draws apps at 1280 × 720 on a 1920 × 1080 panel** (sample, 2026-12-04): the whole interface is scaled up, so menu text loses detail | Menus hard to read: a core requirement | **Resolved by P5** (2026-12-05): the TV encodes each picture and shows it through the video layer at the panel's resolution (SPEC §11.7). Still checked per model in P2 |
+| R14 | **The video-layer display varies by model** (SPEC §11.7): no usable encoder, sizes refused (1366 wide), slow encoding, a video plane that is scaled too, or picture processing that alters it | Menus below full resolution, or shown wrongly, on some models | P2 per model; the normal-view fallback and the Admins' display path setting (SPEC §11.7) |
 | R5 | Store networks block port 8443, **inspect TLS** (breaks client certificates), or cut idle connections | TVs can't connect, or reconnect constantly | PoC P4, **deferred**: no public host or store available now (Q3). Until then, ask the stores' network contacts about port 8443 and TLS inspection |
 | R6 | Assigning Entra groups to app roles needs Entra ID P1 or P2 | — | **Resolved**: the tenant has P1 (Q1). P3 still checks the flow |
 | R7 | The Avast APK libraries are unmaintained (SPEC §14.2, "to verify") | Fall back to `apksigner` with Java in the image | Start of M10 |
@@ -241,7 +249,7 @@ Checked on each model, recorded as a matrix:
   1366 × 768 (not a multiple of 16): does the encoder accept them, or is padding needed?
 - A newer APK installs through PackageInstaller without anyone pressing a button (SPEC §11.12), and the
   app restarts by itself. Recorded per model: is the first update after sideloading silent, and does a
-  one-time self-reinstall during setup make the later ones silent (O14)? On Android 11 the
+  one-time self-reinstall during setup make the later ones silent (SPEC §11.12)? On Android 11 the
   confirmation path (note, OK) works.
 - The "Install unknown apps" grant flow works.
 - The Android ID survives a reinstall signed with the same key.
@@ -323,7 +331,8 @@ tests" are the table-driven tests built from SPEC §6.7.
 - **T2.2** Sign-in, callback and sign-out (authorization code with PKCE, state, nonce). Sessions in
   Postgres. Cookie Secure, HttpOnly, SameSite=Lax. Return to the originally requested page.
 - **T2.3** Roles from the `roles` claim; Admin wins; a user in neither role gets "not authorized". The
-  route → role table is tested.
+  route → role table is tested against SPEC §4.2 (e.g. menu plans for managers too, including deletion;
+  app plans and the display path setting for Admins only).
 - **T2.4** Refresh tokens encrypted with AES-GCM. Hourly refresh: roles updated; rejected → session
   ended; unreachable → kept and retried. Tested with the fake provider and `synctest`.
 - **T2.5** CSRF token, `CrossOriginProtection`, CSP and the frame ban.
@@ -384,11 +393,26 @@ tests" are the table-driven tests built from SPEC §6.7.
 - **T5.5** Size-class selection (SPEC §7.5) as a pure function, unit-tested against the spec's examples.
 - **T5.6** GUI: slot list and detail pages (Images, Versions, History tabs), drag-and-drop with browser
   pre-checks and upload progress, rollback and remove warnings, and the franchise's Placeholder tab.
-- **T5.7** Menu update plans (SPEC §5.11, §6.8): the plan entity with the default menu plan, schedules
-  (at once, one-off, recurring) entered in the viewer's time zone, stored and executed in UTC, plans on franchises and slots, live and
-  pending versions, the release job (every minute, catching up after an outage), Release now / Discard
-  pending, the discard rules, deletion with a replacement, one-off plans deleted after running. GUI: Update plans page, plan
-  pickers, pending state on slot pages and the Placeholder tab. Op-reference tests.
+  Versions that never went live (discarded, superseded while pending) are marked and can be rolled back
+  to.
+- **T5.7** Menu update plans (SPEC §5.11, §6.8):
+  - the plan entity: name unique per kind, schedule (at once; one-off in the future; recurring with at
+    least one weekday and one time), entered in the viewer's time zone, stored and executed in UTC; the
+    default menu plan (at once or recurring only, never deleted); plans on franchises (required) and
+    slots (optional); TVs have none;
+  - live and pending versions of slots and placeholder sets; a plan as an internal event, inheritance
+    worked out when it fires; all releases due at the same moment in one transaction, events after it;
+  - the release job: every minute, catching up at start-up, a one-off plan that fired during an outage
+    fires once; one-off plans deleted after running, their users moved to the default plan;
+  - Release now and Discard pending; discards by archive and delete, a slot move keeping its pending
+    images under the new path; plan changes, schedule edits and deletion with a replacement (pending
+    changes follow; "at once" releases them);
+  - history: `created`, `renamed`, `description_changed`, `schedule_changed`, `plan_changed`,
+    `released`, `pending_discarded`, `deleted` (also by the System);
+  - GUI: Update plans page (menu tab), plan pickers, pending state on slot pages and the Placeholder tab,
+    the counts in the confirmation dialogs;
+  - op-reference tests, including the Release now and Discard pending rows, and `synctest` tests of the
+    release times (recurring, one-off, outage).
 
 **Acceptance**
 - Every rule of SPEC §7.2 is covered by crafted-file tests.
@@ -425,25 +449,30 @@ tests" are the table-driven tests built from SPEC §6.7.
   display path, permissions, screen state, app version) compared on the server.
 - **T7.4** TV operations: rename, description, move, rotation (same and other orientation), language,
   assign and unassign, archive, un-archive, revoke, delete (archived and expired), re-key / Replace
-  certificate (disabled while connected). Slot changes take effect at once (TVs have no menu plan).
-  Op-reference tests **with events**, including events sent when a slot's pending version is released.
+  certificate (disabled while connected), display path setting (Admins; `display_path_changed`, sent
+  with the display info). Slot changes take effect at once (TVs have no menu plan); a newly assigned
+  slot is served at its live version, and its pending version reaches the TV only at the slot's
+  release. Op-reference tests **with events**, including events sent when a slot's or placeholder set's
+  pending version is released.
 - **T7.5** The TV effects left pending in M3 and M5: store archive cascade, moves unassigning slots, slot
   delete blocked by active TVs, placeholder events.
 - **T7.6** Renewal (pending renewal, replacement after first use, lost replies), the expiry scheduler,
   automatic deletion of revoked records, the time endpoint.
-- **T7.7** `tvsim` completed: SSE, re-check, downloads, reports, renewal. Also runs N TVs at once.
+- **T7.7** `tvsim` completed: SSE, re-check, downloads, reports (including display resolution and display
+  path), renewal. Also runs N TVs at once, and has the mode that drops connections at random (rules for the plan, at the top).
 
 **Acceptance**
 - Every op-reference row passes, history and events included.
 - `tvsim` follows every server change.
 - 300 simulated TVs reconnect after a server restart without errors (local load test).
+- With connections dropped at random (mid-stream, mid-download, during registration and renewal),
+  every simulated TV ends in the server's state, with no half-done change on either side.
 
 ### M8 — TV pages in the GUI
 - **T8.1** TV list with filters and inactive states.
-- **T8.2** TV detail: display, serving info, device, permissions, re-key box, history. Display path
-  (reported) and the Admins' display path setting (automatic / normal view); the Needs attention entry
-  for TVs reporting normal view while set to automatic. Edit dialog with
-  the store-change and orientation rules.
+- **T8.2** TV detail: display, serving info, device, permissions, re-key box, history. Display resolution
+  and display path (reported); the Admins' display path setting (automatic / normal view). Edit dialog
+  with the store-change and orientation rules; a slot change takes effect at once.
 - **T8.3** Slot pages completed: TVs tab, fallback warnings.
 - **T8.4** Playwright with `tvsim`: register, assign, change rotation, archive, revoke.
 
@@ -472,20 +501,30 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 **Acceptance**
 - The JVM and emulator tests pass in CI.
 - The manual checklist passes on every model.
-- A TV runs for a week against a staging server without intervention.
+- A TV runs for a week against a staging server without intervention, through the network's nightly
+  maintenance.
+- Network drops at any moment (during a download, a picture's preparation, a renewal, an APK download)
+  leave the last good picture on screen, and the TV recovers by itself when the network returns.
+- After an app restart, the prepared picture is on screen at once, without encoding again.
 
 ### M10 — App updates
 - **T10.1** Verify the Avast libraries (R7); otherwise switch to `apksigner`.
 - **T10.2** APK upload: package name, signing key, higher version, ≤ 200 MB; history entry; event.
 - **T10.3** GUI App updates page (versions, TV counts).
-- **T10.4** TV: APK download with jitter and hash check, automatic silent installation as soon as it is
-  verified, restart after the update; the "Update available" note and OK only where Android insists on
-  a confirmation.
-- **T10.6** App update plans (SPEC §11.12): admin-only plans with the default app plan, required on
-  every TV (also set for several at once),
-  the latest version released per TV, the re-check's "update available: yes / no" (the server compares
-  with the reported version), the release job sending "app update available", Needs attention
-  counted from the release.
+- **T10.4** TV: APK download with jitter and hash check (a dropped download is retried, never installed
+  half-done), automatic silent installation as soon as it is verified, restart after the update; the
+  "Update available" note and OK only where Android insists on a confirmation.
+- **T10.6** App update plans (SPEC §11.12, §6.8):
+  - admin-only plans with the default app plan, required on every TV; set in the Register dialog, TV
+    edit, and for several TVs at once from the TV list; an app plan column and filter in the TV list;
+  - a version uploaded at time U is released on a plan at its first release time after U; a TV joining
+    a plan later gets the versions already released on it at once; one-off app plans fire once, also
+    after an outage;
+  - archived TVs receive updates too; their app plan can't be changed while archived;
+  - the latest version released per TV, the re-check's "update available: yes / no" (the server
+    compares with the reported version), the release job sending "app update available";
+  - GUI: the App plans tab of the Update plans page (Admins only); release counts on the App updates
+    page; Needs attention counted from the release, active TVs only.
 - **T10.5** Release checklist for hand signing (R10).
 
 **Acceptance**
@@ -495,7 +534,7 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 ### M11 — Dashboard
 - **T11.1** Summary cards and the offline list.
 - **T11.2** Every Needs attention rule (SPEC §12.3) as a tested query, including certificate, CA and
-  Entra-credential expiry.
+  Entra-credential expiry, and active TVs reporting normal view while set to automatic.
 - **T11.3** Recent activity; refresh every 30 s; franchise filter.
 
 **Acceptance**
@@ -506,7 +545,9 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - **T12.2** Release workflow: tag → images in GHCR → production `docker-compose.yml` with `.env`.
 - **T12.3** Setup guide (SPEC §13.5) and the offline CA ceremony with `cmd/ca`.
 - **T12.4** Backups per O12 (needs your decision); a restore test.
-- **T12.5** Staging installation; load test with 300 `tvsim` TVs against it.
+- **T12.5** Staging installation; load test with 300 `tvsim` TVs against it, also with connections
+  dropped at random and with all TVs losing the network at once and returning (as after the nightly
+  maintenance).
 
 **Acceptance**
 - A fresh host is set up from the guide alone.
@@ -518,7 +559,9 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - **T13.2** Two weeks of operation; issues fixed; then rollout to the other stores.
 
 **Acceptance**
-- The pilot store runs two weeks with no manual intervention on the TVs.
+- The pilot store runs two weeks with no manual intervention on the TVs, coming back by itself after
+  every nightly network maintenance.
+- Every TV in the pilot shows its menu through the video layer, or its fallback is explained (R14).
 
 ---
 
