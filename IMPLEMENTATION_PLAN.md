@@ -66,8 +66,10 @@ Details code needs. Agreed (Q7) and recorded in SPEC §1.3, §5.1, §9.2 and §1
 | R1 | Android Keystore EC keys can't be used for client TLS through OkHttp on our TV models. **More likely on off-brand TVs** (Q2): Keystore implementations vary, often software-only | The whole TV authentication design | P0, PoC P1 |
 | R2 | The custom trust manager (expiry only, exactly three certificates, role check) misbehaves under Android's TLS stack | TVs can't connect, or check too little | PoC P1 |
 | R3 | **Android 15 may require a visible overlay window** before an app with "Display over other apps" may bring an activity to the front (I believe this exemption was tightened; to verify) | Wake-to-menu, return after 15 minutes and restart after a crash on Android 15 TVs | PoC P2 |
-| R4 | TV firmware stops the foreground service, blocks start on boot, or sends no screen-off signal. **More likely on off-brand firmware** (Q2) | TVs go offline or stay hidden | P0, PoC P2 |
-| R11 | The off-brand sample runs an Android older than 11 (spec minimum), plain Android instead of Android TV, or hides the "Display over other apps" / "Install unknown apps" settings | Spec §11.1 / §11.2 assumptions | P0 |
+| R4 | TV firmware stops the foreground service, blocks start on boot, or sends no screen-off signal. **More likely on off-brand firmware** (Q2). **Seen on the sample (2026-12-04)**: an app that leaves the screen is killed within about a second ("too many cached processes") | TVs go offline or stay hidden | P0, PoC P2 |
+| R11 | The off-brand sample runs an Android older than 11 (spec minimum), plain Android instead of Android TV, or hides the "Display over other apps" / "Install unknown apps" settings | Spec §11.1 / §11.2 assumptions | P0 (inside the P1.2 app) |
+| R12 | **No adb on the TVs** (apps are sideloaded from a USB drive or the web, 2026-12-04). SPEC §11.14 names adb as the fallback for granting the two permissions; if a TV hides either settings screen, there is no fallback | A TV model can't get the permissions it needs | P0 (inside the P1.2 app) checks both screens; result goes to SPEC |
+| R13 | **The firmware draws apps at 1280 × 720 on a 1920 × 1080 panel** (sample, 2026-12-04): the whole interface is scaled up, so menu text loses detail | Menus hard to read: a core requirement | PoC P5, next after P1 |
 | R5 | Store networks block port 8443, **inspect TLS** (breaks client certificates), or cut idle connections | TVs can't connect, or reconnect constantly | PoC P4, **deferred**: no public host or store available now (Q3). Until then, ask the stores' network contacts about port 8443 and TLS inspection |
 | R6 | Assigning Entra groups to app roles needs Entra ID P1 or P2 | — | **Resolved**: the tenant has P1 (Q1). P3 still checks the flow |
 | R7 | The Avast APK libraries are unmaintained (SPEC §14.2, "to verify") | Fall back to `apksigner` with Java in the image | Start of M10 |
@@ -80,7 +82,7 @@ Details code needs. Agreed (Q7) and recorded in SPEC §1.3, §5.1, §9.2 and §1
 ## 2. Overview
 
 ```
-M0 Repository ─► P0 inspect the TV sample ─► P1 mTLS PoC ─► P2 TV runtime PoC
+M0 Repository ─► P0 inspect the TV sample ─► P1 mTLS PoC ─► P5 full resolution ─► P2 TV runtime PoC
                  P3 Entra PoC (local)       (before the milestones that rely on them)
                  P4 store field test: deferred until a public host and a store are available
 M1 Server foundation ─► M2 Sign-in ─► M3 Franchises & stores ─► M4 GUI foundation
@@ -98,17 +100,20 @@ PoC answers one question. Its result (pass, or what failed) is written into the 
 failure goes back to you for a decision before any milestone that relies on it. Code that turns out
 well (the CA tool, the trust manager) is rewritten properly, with tests, in its milestone.
 
-### P0 — Inspect the TV sample (R1, R4, R11)
+### P0 — Inspect the TV sample (R1, R4, R11, R12)
 **Question**: is the off-brand sample what the spec assumes?
 
-Record, with adb and the settings:
+**Changed 2026-12-04**: there is no adb, so the P1.2 app collects these facts itself (a diagnostics
+page, also sent to the PoC server as a report) instead of reading them over adb.
+
+Record:
 - Android version and API level (spec minimum: Android 11, API 30);
 - Android TV / Google TV or plain Android; Google services present or not;
-- whether the "Display over other apps" and "Install unknown apps" settings are reachable, or only
-  through adb;
+- whether the "Display over other apps" and "Install unknown apps" settings screens can be opened
+  (without adb they are the only way to grant the permissions, R12);
 - Keystore: EC P-256 key generation works; security level (software, TEE, StrongBox);
 - the resolution apps can draw at, and the panel resolution;
-- whether adb over the network or USB is available (needed to sideload).
+- the Android ID.
 
 **Pass criteria**: Android 11 or later and a working Keystore EC key. Anything else found goes into P2's
 matrix. Below Android 11, the spec's minimum conflicts with the hardware: that comes back to you.
@@ -128,6 +133,19 @@ own rules, and keep an SSE stream open?
 - **P1.3 Run** on the sample TV (and later every other model), and on an Android 11 emulator. The server
   runs on the development machine in the same network as the TV.
 
+**Status (2026-12-04)**: P1.2 built (poc/p1-tv/, with P0's diagnostics, a crash and exit-reason log,
+and self-update from the PoC server). On the sample, every criterion below passes except the 24 h run.
+The findings go into the spec as one batch when P1 is complete.
+- First 24 h run, from 2026-12-04 21:16: the stream stayed up without a single reconnect until the
+  router's **nightly reboot at 04:00**. The development PC then stayed off the Wi-Fi until about
+  09:50, so the server couldn't be reached. The TV app kept retrying, and reconnected within a second
+  of the server becoming reachable again. The run doesn't count.
+- The server log now records every connection and request, why each stream ended, how long a TV was
+  away, a warning when a TV isn't back within 2 minutes, and a warning when the server's own address
+  disappears. The 24 h run restarted 2026-12-05 09:54.
+- Store networks reboot nightly too (about 04:00), so this is a criterion for every TV, below and in
+  P2 and P4, and a finding for the spec batch.
+
 **Pass criteria**
 - Request, signing and connection work on every TV model. Whether the key is in secure hardware is
   recorded, not required.
@@ -137,9 +155,35 @@ own rules, and keep an SSE stream open?
   are **rejected**.
 - An expired client certificate fails in the handshake. "Unknown" and "revoked" reach the app as
   answers it can tell apart from a network error.
-- The SSE stream stays up for 24 h on a home network with heartbeats every 30 s, and reconnects after a
-  server restart.
+- The SSE stream stays up for 24 h on a home network with heartbeats every 30 s. It reconnects by
+  itself after a server restart and after the network's nightly reboot (04:00, as in the stores),
+  without anyone touching the TV. The server PC must rejoin the network by itself too, or the run
+  doesn't count.
 - Clearing the app's data removes the key, confirming the re-key assumption (SPEC §9.7).
+
+### P5 — Full-resolution menu on a TV that draws apps at 720p (R13) — next after P1
+**Question**: can the app show the menu image at the panel's full 1920 × 1080 on a TV whose interface
+runs at 1280 × 720, without adb or system settings?
+
+First, look for a "UI resolution" or "screen resolution" option in the TV's display settings (separate
+from the output mode); if one exists, note it and still run the test, since it would be a manual step
+on every TV.
+
+A **Resolution test** in the P1 app shows a full-screen test pattern (1-pixel lines, a fine
+checkerboard, small text) in turn:
+1. in a normal view (the 720p baseline);
+2. on a SurfaceView with a fixed 1920 × 1080 buffer;
+3. only if 2 doesn't help: through the **video layer**: the pattern encoded on the TV as a single video
+   frame (MediaCodec) and decoded to a surface, which Amlogic chips show at the panel's resolution.
+   Rotation for portrait TVs happens before encoding.
+
+Judged by eye on the TV (no screenshots without adb): at real 1080p the lines are crisp and even;
+scaled from 720p they blur or form stripes.
+
+**Pass criteria**: one of the methods shows the pattern at full resolution, reliably (no flicker or
+delay when the image is replaced, survives the app being restarted). The result changes SPEC §7 (which
+image size a TV gets) and §11 (how the menu is drawn); it comes back to you as a decision. If none
+works, the options are a different TV model or menus designed for 720p.
 
 ### P2 — TV runtime on real hardware (R3, R4, R8)
 **Question**: does the app's runtime model (SPEC §11.1–11.3, §11.11–11.12) hold on our TV models?
@@ -158,6 +202,9 @@ Checked on each model, recorded as a matrix:
 - The "Install unknown apps" grant flow works.
 - The Android ID survives a reinstall signed with the same key.
 - The screen stays on (no screensaver) while the menu is shown.
+- After the network goes down and comes back (router reboot, as every night in the stores), the TV
+  rejoins the Wi-Fi by itself and the app reconnects: with the menu in front, with another app in
+  front, and in standby.
 
 **Pass criteria**: every cell of the matrix passes, or has an agreed workaround or an agreed
 limitation, e.g. "model X goes offline in standby".
@@ -183,6 +230,7 @@ staging).
 - Port 8443 is reachable and nothing intercepts TLS.
 - Connected at least 99 % of the time.
 - Reconnects are counted and explained.
+- After the store network's nightly reboot (about 04:00), the TV is back within minutes every night.
 
 ---
 
@@ -411,9 +459,9 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 ## 5. First implementation task
 
 1. **T0.1** (minutes): line endings, ignore rules and README, so the first code commit is clean.
-2. **P0, inspect the TV sample** (about an hour, with adb): it decides whether the spec's Android 11
-   minimum and the Keystore assumption hold for the off-brand hardware, before anything is built on
-   them. It needs only the TV and a USB or network connection.
+2. **P0, inspect the TV sample**: it decides whether the spec's Android 11 minimum and the Keystore
+   assumption hold for the off-brand hardware. Without adb it runs inside the P1.2 app (changed
+   2026-12-04).
 3. **P1.1, the Go side of the mutual-TLS PoC.** It tests the riskiest assumption, needs no hardware or
    accounts, and P1.2 on the TV needs it as its counterpart. Done when the Go test clients show:
    - no certificate: only the registration and time endpoints work;
@@ -423,8 +471,7 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
    - "unknown" and "revoked": answered explicitly;
    - SSE heartbeats: arrive every 30 s.
 
-P0 and P1.1 are independent; P0 first is better if the sample is at hand, because a failure there changes
-P1's target.
+P1.1 was done first (2026-12-04); P0 then runs with P1.2.
 
 ---
 

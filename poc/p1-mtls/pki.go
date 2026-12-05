@@ -104,6 +104,32 @@ func NewPKI(now time.Time) (*PKI, error) {
 // ServerCert issues the TV listener's certificate and returns it with its chain (leaf + server
 // intermediate; the root is built into the TV).
 func (p *PKI) ServerCert(hosts []string, notBefore, notAfter time.Time) (tls.Certificate, error) {
+	return p.serverCert(hosts, notBefore, notAfter, p.ServerInt, nil)
+}
+
+// ServerCertVariant issues a server certificate with a deliberately wrong chain, to test the TV's
+// checks in P1.2:
+//   - "normal": leaf → server intermediate (correct);
+//   - "tv-intermediate": leaf issued by a TV intermediate (wrong role);
+//   - "four": leaf → extra intermediate → server intermediate (one certificate too many).
+func (p *PKI) ServerCertVariant(variant string, hosts []string, notBefore, notAfter time.Time) (tls.Certificate, error) {
+	switch variant {
+	case "normal":
+		return p.ServerCert(hosts, notBefore, notAfter)
+	case "tv-intermediate":
+		return p.serverCert(hosts, notBefore, notAfter, p.TVInts[1], nil)
+	case "four":
+		extra, err := newCA("PoC Extra Intermediate", &p.ServerInt, []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, notBefore, notAfter.Sub(notBefore))
+		if err != nil {
+			return tls.Certificate{}, err
+		}
+		return p.serverCert(hosts, notBefore, notAfter, extra, p.ServerInt.Cert)
+	}
+	return tls.Certificate{}, fmt.Errorf("unknown chain variant %q", variant)
+}
+
+// serverCert issues a server certificate with issuer and sends issuer (and above, if given) with it.
+func (p *PKI) serverCert(hosts []string, notBefore, notAfter time.Time, issuer CA, above *x509.Certificate) (tls.Certificate, error) {
 	key, err := newKey()
 	if err != nil {
 		return tls.Certificate{}, err
@@ -122,15 +148,15 @@ func (p *PKI) ServerCert(hosts []string, notBefore, notAfter time.Time) (tls.Cer
 			tmpl.DNSNames = append(tmpl.DNSNames, h)
 		}
 	}
-	leaf, err := issue(tmpl, p.ServerInt.Cert, p.ServerInt.Key, &key.PublicKey)
+	leaf, err := issue(tmpl, issuer.Cert, issuer.Key, &key.PublicKey)
 	if err != nil {
 		return tls.Certificate{}, err
 	}
-	return tls.Certificate{
-		Certificate: [][]byte{leaf.Raw, p.ServerInt.Cert.Raw},
-		PrivateKey:  key,
-		Leaf:        leaf,
-	}, nil
+	chain := [][]byte{leaf.Raw, issuer.Cert.Raw}
+	if above != nil {
+		chain = append(chain, above.Raw)
+	}
+	return tls.Certificate{Certificate: chain, PrivateKey: key, Leaf: leaf}, nil
 }
 
 // SignTV checks a TV's certificate request (PKCS#10, DER) and signs it with TV intermediate tvInt.

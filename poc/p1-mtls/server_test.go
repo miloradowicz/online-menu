@@ -8,16 +8,22 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -42,6 +48,7 @@ func newEnv(t *testing.T) *env {
 	s := NewServer(p)
 	ts := httptest.NewUnstartedServer(s.Handler())
 	ts.TLS = s.TLSConfig(serverCert)
+	ts.EnableHTTP2 = true // the TV's OkHttp uses HTTP/2
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
 	return &env{s: s, ts: ts, pki: p}
@@ -56,7 +63,7 @@ func (e *env) client(cert *tls.Certificate) *http.Client {
 	if cert != nil {
 		conf.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return cert, nil }
 	}
-	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: conf}}
+	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{TLSClientConfig: conf, ForceAttemptHTTP2: true}}
 }
 
 func newCSR(t *testing.T, curve elliptic.Curve) (*ecdsa.PrivateKey, []byte) {
@@ -275,6 +282,108 @@ func TestServerSendsFullChain(t *testing.T) {
 	}
 }
 
+func TestServerCertVariants(t *testing.T) {
+	now := time.Now()
+	p, err := NewPKI(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for variant, want := range map[string]struct {
+		certs  int
+		issuer *x509.Certificate
+	}{
+		"normal":          {2, p.ServerInt.Cert},
+		"tv-intermediate": {2, p.TVInts[1].Cert},
+		"four":            {3, nil}, // leaf + extra intermediate + server intermediate (+ root on the TV = 4)
+	} {
+		c, err := p.ServerCertVariant(variant, []string{"localhost"}, now, now.Add(time.Hour))
+		if err != nil {
+			t.Fatalf("%s: %v", variant, err)
+		}
+		if len(c.Certificate) != want.certs {
+			t.Fatalf("%s: %d certificates sent, want %d", variant, len(c.Certificate), want.certs)
+		}
+		if want.issuer != nil && !bytes.Equal(c.Leaf.RawIssuer, want.issuer.RawSubject) {
+			t.Fatalf("%s: wrong issuer %s", variant, c.Leaf.Issuer)
+		}
+	}
+}
+
+func TestReportIsSaved(t *testing.T) {
+	e := newEnv(t)
+	e.s.reportsDir = t.TempDir()
+	resp, err := e.client(nil).Post(e.ts.URL+"/poc/report", "text/plain", strings.NewReader("android=11\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("report: status %d", resp.StatusCode)
+	}
+	files, _ := filepath.Glob(filepath.Join(e.s.reportsDir, "report-*.txt"))
+	if len(files) != 1 {
+		t.Fatalf("expected one saved report, found %d", len(files))
+	}
+}
+
+func TestApkServedWithHash(t *testing.T) {
+	e := newEnv(t)
+	e.s.apkFile = filepath.Join(t.TempDir(), "app.apk")
+	resp, err := e.client(nil).Get(e.ts.URL + "/poc/apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("no APK: status %d, want 404", resp.StatusCode)
+	}
+	apk := []byte("not really an APK")
+	if err := os.WriteFile(e.s.apkFile, apk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resp, err = e.client(nil).Get(e.ts.URL + "/poc/apk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	sum := sha256.Sum256(apk)
+	if string(body) != string(apk) || resp.Header.Get("X-Apk-Sha256") != hex.EncodeToString(sum[:]) {
+		t.Fatalf("got %q with hash %s", body, resp.Header.Get("X-Apk-Sha256"))
+	}
+}
+
+func TestApkVersion(t *testing.T) {
+	e := newEnv(t)
+	dir := t.TempDir()
+	e.s.apkFile = filepath.Join(dir, "app.apk")
+	get := func() (int, map[string]any) {
+		resp, err := e.client(nil).Get(e.ts.URL + "/poc/apk/version")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var v map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&v)
+		return resp.StatusCode, v
+	}
+	if status, _ := get(); status != http.StatusNotFound {
+		t.Fatalf("no APK: status %d, want 404", status)
+	}
+	apk := []byte("apk")
+	_ = os.WriteFile(e.s.apkFile, apk, 0o600)
+	if status, _ := get(); status != http.StatusNotFound {
+		t.Fatalf("no metadata: status %d, want 404", status)
+	}
+	meta := `{"elements":[{"versionCode":486155,"outputFile":"app.apk"}]}`
+	_ = os.WriteFile(filepath.Join(dir, "output-metadata.json"), []byte(meta), 0o600)
+	status, v := get()
+	sum := sha256.Sum256(apk)
+	if status != http.StatusOK || v["versionCode"] != float64(486155) || v["sha256"] != hex.EncodeToString(sum[:]) {
+		t.Fatalf("got %d %v", status, v)
+	}
+}
+
 func TestRejectsNonP256Request(t *testing.T) {
 	e := newEnv(t)
 	_, csr := newCSR(t, elliptic.P384())
@@ -332,6 +441,9 @@ func openStream(t *testing.T, e *env, cert tls.Certificate) <-chan sseEvent {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { resp.Body.Close() })
+	if resp.ProtoMajor != 2 {
+		t.Fatalf("events over %s, want HTTP/2 like the TV", resp.Proto)
+	}
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("events: status %d, type %q", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
@@ -372,10 +484,114 @@ func TestHeartbeats(t *testing.T) {
 	}
 }
 
+// Over HTTP/2 an expired write deadline resets the stream even while it is idle; the stream must
+// outlive the per-write limit (regression: found on the TV in P1.2, the stream dropped after 10 s).
+func TestStreamOutlivesWriteLimit(t *testing.T) {
+	e := newEnv(t)
+	e.s.writeLimit = 100 * time.Millisecond
+	e.s.heartbeat = 300 * time.Millisecond
+	cert, _ := e.register(t)
+	events := openStream(t, e, cert)
+	for i := 0; i < 3; i++ { // about 600 ms: six write limits
+		if ev, ok := nextEvent(t, events); !ok || ev.name != "heartbeat" {
+			t.Fatalf("event %d: %+v (open %v)", i, ev, ok)
+		}
+	}
+}
+
 func TestDefaultHeartbeatIs30Seconds(t *testing.T) {
 	if got := NewServer(nil).heartbeat; got != 30*time.Second {
 		t.Fatalf("default heartbeat %v", got)
 	}
+}
+
+// syncBuffer is a log destination the test can read while the server writes to it.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// captureLog sends the default logger to a buffer for the rest of the test.
+func captureLog(t *testing.T) *syncBuffer {
+	b := &syncBuffer{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(newLogHandler(b)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return b
+}
+
+// waitForLog waits until the log contains every one of the parts on a single line.
+func waitForLog(t *testing.T, b *syncBuffer, parts ...string) {
+	t.Helper()
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		for _, line := range strings.Split(b.String(), "\n") {
+			ok := true
+			for _, p := range parts {
+				ok = ok && strings.Contains(line, p)
+			}
+			if ok {
+				return
+			}
+		}
+	}
+	t.Fatalf("no log line with %q in:\n%s", parts, b.String())
+}
+
+// A night's log must tell why each stream ended and how long the TV was away before it came back.
+func TestLogs(t *testing.T) {
+	logs := captureLog(t)
+	e := newEnv(t)
+	cert, rr := e.register(t)
+	waitForLog(t, logs, `msg=registered`, "tv="+rr.Code)
+
+	// The TV closes its stream, then opens a new one.
+	c := e.client(&cert)
+	c.Timeout = 0
+	resp, err := c.Get(e.ts.URL + "/v1/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev, _ := nextEvent(t, readEvents(t, resp.Body)); ev.name != "heartbeat" {
+		t.Fatalf("first event %q", ev.name)
+	}
+	waitForLog(t, logs, `msg="stream open"`, "tv="+rr.Code, "openForTV=1")
+	resp.Body.Close()
+	waitForLog(t, logs, `msg="stream closed"`, "tv="+rr.Code, "heartbeats=1", `reason="ended by the TV or the network"`)
+
+	events := openStream(t, e, cert)
+	nextEvent(t, events)
+	waitForLog(t, logs, `msg="stream open"`, "away=", `previousClose="ended by the TV or the network"`)
+
+	// Revocation: its own reason; the refused request afterwards is logged with the answer.
+	e.s.setRecord(rr.Fingerprint, record{Status: statusRevoked, Code: rr.Code})
+	waitForLog(t, logs, `msg="stream closed"`, `reason="certificate revoked (revoked event sent)"`)
+	resp, err = e.client(&cert).Get(e.ts.URL + "/v1/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	waitForLog(t, logs, `msg=request`, "path=/v1/events", "status=403", `revoked`, "tv="+rr.Code)
+
+	// The status line and the "not back" warning.
+	e.s.logStatus()
+	waitForLog(t, logs, `msg=status`, "tv="+rr.Code, `state="NO STREAM"`)
+	e.s.mu.Lock()
+	e.s.tvs[rr.Code].closedAt = time.Now().Add(-offlineAfter)
+	e.s.mu.Unlock()
+	e.s.warnAbsent()
+	waitForLog(t, logs, `msg="TV not back"`, "tv="+rr.Code)
 }
 
 func TestRevocationClosesStream(t *testing.T) {
