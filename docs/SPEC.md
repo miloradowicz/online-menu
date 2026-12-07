@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | Design complete except the open point in §17 (O12). Implementation planned in `IMPLEMENTATION_PLAN.md`; code only for tasks the user has approved. |
-| **Date** | 2026-12-05 |
+| **Status** | Design complete except the open points in §17 (O12, O15, O16). Implementation planned in `IMPLEMENTATION_PLAN.md`; code only for tasks the user has approved. |
+| **Date** | 2026-12-07 |
 | **Working guide** | `CLAUDE.md` (auto-loaded): rules, layout and a map of this file. Until 2026-12-04 it was a condensed copy of this spec; this file is now the **only full record**. |
 | **This file** | The complete specification for the implementation stage. It stands in for the design discussion itself, which is no longer available. |
 
@@ -96,7 +96,7 @@ name is **"Online Menu"** (GUI app name and the TV app's label); the TV app gets
 | **Image-slot** ("slot") | A named menu board shared by all stores of a franchise. Has a fixed orientation and holds one image per size. Assigned to TVs. |
 | **Size** | 1080p, 768p or 720p, with exact pixel dimensions per orientation (§7.1). |
 | **Size class** | The size a TV should get, worked out from the resolution it displays at (§7.5). |
-| **Prepared picture** | A menu image or placeholder drawn for the TV's rotation and display size and encoded on the TV as a one-frame video, shown through the hardware video layer at the panel's resolution; made once and persisted (§11.7). |
+| **Prepared picture** | A menu image or placeholder drawn for the TV's rotation and display size and encoded on the TV as a one-frame video, shown through the hardware video layer at the panel's resolution; made once and persisted (§11.7). Only on TVs whose interface runs below the display size. |
 | **Orientation** | Of a slot or placeholder set: landscape or portrait. Never changes. |
 | **Rotation** | Of a TV: 0°, 90°, 180° or 270°, i.e. how the panel is mounted. Set by a manager or admin: the TV can't detect it, so the server tells it. 0°/180° → landscape, 90°/270° → portrait. **90° = the image is rotated 90° clockwise** (its top faces right). |
 | **Placeholder set** | Optional per-franchise, per-orientation set of images shown when a TV has no menu to show (§7.4). |
@@ -119,7 +119,9 @@ name is **"Online Menu"** (GUI app name and the TV app's label); the TV app gets
 | **Dismissed device** | An Android ID whose registration requests are refused until an Admin un-dismisses it. |
 | **Code** | Short code shown on the TV while it registers: the first **8 characters** of its public-key fingerprint in **Base32** (A–Z, 2–7, upper case), shown in two groups, e.g. `ABCD-EFGH`. The GUI shows the same code, so people can match a request to a physical TV. The **cert code** identifies a TV's certificate the same way (from the certificate's key). |
 | **Android ID** | `Settings.Secure.ANDROID_ID`. Survives app reinstalls and data clears; changes only on a factory reset; depends on the APK signing key. |
-| **Display info** | Rotation, TV language, display path setting, TV name, store name, franchise name. Sent by the server; persisted on the TV. |
+| **Display info** | Rotation, TV language, display path setting, launcher mode, TV name, store name, franchise name. Sent by the server; persisted on the TV. |
+| **Launcher mode** | Per-TV setting (Admins): the app offers itself as the TV's home app, so the firmware doesn't stop it in standby and the menu returns after a wake (§11.3). |
+| **Staff screen** | The TV app's small screen behind a long press of OK: what waits for a person at the TV (an update's confirmation, choosing the app as home app), a read-only status and the TV's own settings (§11.7). |
 | **Assignment state** | Persisted on the TV: assigned / none / slot archived. |
 | **Diagnostic overlay** | Small text box in the bottom-right corner, over a placeholder: franchise, store, TV name, status text. |
 | **Text fallback** | Full-screen text with the same information, used when there is no placeholder for the TV's orientation. |
@@ -153,7 +155,7 @@ Libraries, tools, repository, CI and testing: §14.
 ### 3.2 Containers
 | Container | Runs | Published port |
 |---|---|---|
-| `server` | Go server with two listeners: admin API (internal) and TV listener (public) | **8443** (TV listener) |
+| `server` | Go server with two listeners: admin API (internal) and TV listener (public, or on the company VPN → O15) | **8443** (TV listener) |
 | `frontend` | Caddy: serves the built React app, proxies `/api/...` to the admin listener, obtains the Let's Encrypt certificate | **443** |
 | `db` | PostgreSQL | none |
 
@@ -180,6 +182,9 @@ Android TV ── TLS :8443, tv.example.com (private CA, client certificates) �
 - The TV **hostname and port are built into the APK**: one build per deployment, always a hostname,
   never an IP address.
 - Store networks must allow **outbound** traffic to the TV port.
+- The store networks are the **operator's own** (2026-12-06): the TV port is allowed there and nothing
+  inspects TLS. Only the upstream provider might block the port; then the TVs reach the server through
+  the company's **WireGuard VPN**, with the TV listener only on the server's VPN interface → O15.
 - The GUI and its API share one origin (Caddy proxies `/api/...`), so there is **no CORS**.
 
 ### 3.4 GUI TLS
@@ -280,6 +285,7 @@ stored as 00:00 UTC and runs at 00:00 UTC, i.e. 09:00 on a server at UTC+9.
 | Menu update plans: create, edit, delete; set a franchise's or slot's menu plan; Release now / Discard pending | ✓ | ✓ |
 | App update plans: create, edit, delete; set a TV's app plan | — | ✓ |
 | Set a TV's display path setting (automatic / normal view, §11.7) | — | ✓ |
+| Set a TV's launcher mode (on / off, §11.3) | — | ✓ |
 | Archive / un-archive anything (franchises, stores, TVs, slots) | ✓ | ✓ |
 | Pending TVs: dismiss (reject) | ✓ | ✓ |
 | TVs: replace certificate (approve a re-key request) | ✓ | ✓ |
@@ -421,10 +427,12 @@ Owns its stores, its image-slots and up to two placeholder sets (landscape, port
 | app plan | **required**; the default app plan at registration; set by Admins. Governs when new app versions are released to it (§11.12) |
 | status | active \| archived \| revoked \| expired |
 | resolution | the resolution the TV displays menus at (§10.7), reported at registration and with every re-check; read-only |
-| display path | video layer or normal view (§11.7), reported with every re-check; read-only |
+| display path | video layer or normal view, with the reason for a normal view (§11.7), reported with every re-check; read-only |
 | display path setting | automatic (default) \| normal view; set by Admins; part of the display info (§11.7) |
+| launcher mode | off (default) \| on; set by Admins; part of the display info (§11.3; agreed 2026-12-07) |
+| home app | reported by the TV with every re-check: whether the app is the TV's default home app (yes/no); read-only |
 | Android ID | from the registration request |
-| device model | from the registration request; refreshed on re-key |
+| device model | from the registration request; refreshed on re-key. Informational only: some firmwares report a different model name from one boot to the next (P2, 2026-12-07) |
 | app version | reported by the TV with every request |
 | permissions | reported by the TV: "Display over other apps" (auto-start) yes/no; "Install unknown apps" yes/no |
 | connection | online / offline, last seen |
@@ -704,6 +712,7 @@ change's events.
 | Change rotation, other orientation | M/A | active | `rotation_changed` → `slot_unassigned` if it had a slot | display info changed; assignment changed; placeholder changed |
 | Change language | M/A | active | `language_changed` (old → new) | display info changed |
 | Change display path setting (automatic / normal view) | Admin | active | `display_path_changed` (old → new) | display info changed |
+| Change launcher mode (on / off) | Admin | active | `launcher_mode_changed` (old → new) | display info changed |
 | Assign / change slot | M/A | active; valid slot (§6.6) | `slot_assigned` (old slot or none → new slot) | assignment changed |
 | Unassign slot | M/A | active; has a slot | `slot_unassigned` | assignment changed |
 | Change app plan (also for many TVs at once from the TV list) | Admin | active | `plan_changed` (app) | — (§11.12) |
@@ -951,6 +960,7 @@ registration or a plan change, gets every version already released on it at once
 | `rotation_changed` | TV | e.g. 0° → 90° |
 | `language_changed` | TV | e.g. System default → Кыргызча |
 | `display_path_changed` | TV, by an Admin | automatic ↔ normal view |
+| `launcher_mode_changed` | TV, by an Admin | off ↔ on |
 | `registered` | TV. References the request code; name, store, rotation and language are part of this entry. A slot set at registration is logged as `slot_assigned`, caused by `registered`. | — |
 | `revoked` | TV, by an Admin; also when caused by a deletion | — |
 | `certificate_expired` | TV; by the System when the expiry date passes | — |
@@ -1294,7 +1304,7 @@ certificate. Events are **notifications, not pointers to files**:
 |---|---|
 | **image changed** | its slot's images changed: upload, replace, remove, rollback |
 | **assignment changed** | it got a different slot, or its slot was unassigned |
-| **display info changed** | its rotation, language, display path setting, name, its store's name or its franchise's name changed (TV renamed / rotated / language or display path setting changed / moved to another store; store renamed / moved to another franchise; franchise renamed) |
+| **display info changed** | its rotation, language, display path setting, launcher mode, name, its store's name or its franchise's name changed (TV renamed / rotated / language, display path setting or launcher mode changed / moved to another store; store renamed / moved to another franchise; franchise renamed) |
 | **slot archived** | its slot was archived |
 | **slot un-archived** | its slot was un-archived |
 | **placeholder changed** | its franchise's set for its orientation was uploaded, replaced, removed (a size or the whole set) or rolled back; **or** its placeholder set changed: the TV or its store moved to another franchise, or its rotation changed across orientations |
@@ -1367,6 +1377,15 @@ not when it is made. Slot changes on a TV take effect at once.
 - The TV **must reconnect** whenever the connection dies (except after revocation), with increasing
   backoff (≈ 1 s, 2 s, 5 s, 10 s, then every 30–60 s) **plus random jitter**, so that a restarting
   server isn't hit by all TVs at once. The pending request stream uses the same rules.
+- **Network back** (agreed 2026-12-07): when Android reports that the TV's network is back (an address
+  and a default route; Android's own internet check isn't waited for, since a store network may block
+  it while our server is reachable), a connection that is **waiting to retry** doesn't wait out its
+  backoff: it reconnects after a random delay within the **network-back window** (≈ 0–10 s), and its
+  backoff starts again from the beginning. The window is a **setting of its own**, independent of the
+  backoff, so a longer backoff later doesn't slow the return after a router reboot; it still spreads
+  the TVs of all stores, whose routers reboot at about the same time. A connection attempt already
+  under way is left to finish. (P2: a TV whose Wi-Fi came up during a backoff wait reconnected only a
+  minute later without this rule.)
 - **Download jitter**: after "image changed" or "placeholder changed" the TV waits a random **0–60 s**
   before downloading; after "app update available", a random **0–10 minutes**. Exception: the
   first re-check right after registration downloads an available update **at once**, with no wait
@@ -1379,7 +1398,7 @@ not when it is made. Slot changes on a TV take effect at once.
 | image changed | re-check; after 0–60 s, conditional download of the menu image; switch to a new file when it is complete, verified and its picture prepared (§11.7) |
 | assignment changed → new slot | download the new slot's image; keep showing the current image until the new one is complete and prepared |
 | assignment changed → none | assignment state "none"; drop the cached menu image; show the placeholder with "No menu assigned" |
-| display info changed | store the new display info; re-render the texts; on a rotation change within an orientation, prepare the picture again from the cached image (no download), showing the old one meanwhile; on a display path setting change, switch path (to the video layer: prepare first, showing the old picture meanwhile) |
+| display info changed | store the new display info; re-render the texts; on a rotation change within an orientation, prepare the picture again from the cached image (no download), showing the old one meanwhile; on a display path setting change, switch path (to the video layer: prepare first, showing the old picture meanwhile); on a launcher mode change, switch the app's home entry point on or off (§11.3) |
 | slot archived | assignment state "slot archived"; delete the cached menu image (keep the placeholder); show the placeholder with "Menu archived" |
 | slot un-archived | assignment state back to "assigned"; re-download the slot's image and show it |
 | placeholder changed | after 0–60 s, conditional download of the placeholder; keep showing the cached one until the new one is complete and prepared, then switch. If the answer is "none", drop the cached placeholder (§10.4) |
@@ -1400,7 +1419,10 @@ not when it is made. Slot changes on a TV take effect at once.
 - **Resolution**: in the registration (and re-key) request, and with **every re-check**. It is the
   resolution the TV **actually displays menus at** (agreed 2026-12-05): the panel's when the video path
   works (§11.7), otherwise the one the app can draw at (many TVs draw apps below the panel's resolution).
-- **Display path**: video layer or normal view (§11.7), with **every re-check**; shown in the GUI.
+- **Display path**: video layer or normal view, with the reason for a normal view (§11.7), with **every
+  re-check**; shown in the GUI.
+- **Home app**: whether the app is the TV's default home app (§11.3), with **every re-check**; shown in
+  the GUI.
 - The TV **stores and compares nothing** for these reports: it always sends its current values, and the
   **server compares** them with its record and updates it (resolution → serving info and size class of
   the next download).
@@ -1420,8 +1442,12 @@ not when it is made. Slot changes on a TV take effect at once.
 ## 11. TV app
 
 ### 11.1 Runtime model
-- Kotlin, **Android 11+**.
-- **No device owner mode, no kiosk lock**: Home and the TV's own (OEM) settings stay reachable.
+- Kotlin, **Android 11+**. The Android version a TV reports can't be trusted: both P2 models report a
+  version their build doesn't have (one "Android 16" with another phone's build fingerprint, one
+  "Android 14" with an Android 9 build ID). Nothing in the app may depend on the reported version
+  beyond the API level it runs on.
+- **No device owner mode, no kiosk lock**: Home and the TV's own (OEM) settings stay reachable. Launcher
+  mode (§11.3) keeps this: on the P2 firmwares the remote's Home key still opens the TV's own launcher.
 - **Android app backup is disabled**: the app's data (certificate, display info, last known server
   time, …) is never backed up to the cloud and restored onto another device, which would create an
   accidental clone of a registered TV. A new or reset device always starts fresh.
@@ -1445,6 +1471,11 @@ not when it is made. Slot changes on a TV take effect at once.
 
 The TV reports both to the server; the GUI shows them ("auto-start: yes / no", "install updates").
 
+Found in P2 (2026-12-07): on both models the "Display over other apps" settings screen **doesn't exist**,
+so it can't be granted, yet bringing the menu to the front works anyway (boot, screen on, crash restart,
+15-minute return). "Install unknown apps" is granted from the start on both. Where a firmware offers the
+screens, grant them; where it doesn't, the TV's behaviour decides, and P2's checklist (§14.7) shows it.
+
 ### 11.3 Bringing the menu back
 All of this lives in the foreground service:
 
@@ -1458,7 +1489,32 @@ All of this lives in the foreground service:
 | Screen turns on (wake from standby) | Many TVs only go to standby when turned off, and wake to their home screen or last input. The service hears Android's "screen on" notification and brings the menu up at once (someone who wants another app switches to it; the 15-minute timer then applies) |
 | Crash | The app's scheduled restart starts the service, which brings the screen up |
 
-Bringing a screen to the front needs "Display over other apps"; a foreground service alone can't do it.
+Bringing a screen to the front needs "Display over other apps"; a foreground service alone can't do it
+(but see §11.2: the P2 firmwares allow it without).
+
+**Standby that stops the app, and launcher mode** (P2, agreed 2026-12-07):
+- Some firmwares **force-stop** every app except the home app about a second after the TV goes to
+  standby (both P2 models: "force stop … from system"). Standby isn't a reboot (the uptime keeps
+  counting), so no boot broadcast follows. A force-stopped app is in Android's "stopped" state: it gets
+  no broadcasts (screen on, boot) and its alarms are cancelled, until a person starts it. Without
+  launcher mode, **the staff start the app by hand after turning the TV on**; that is accepted.
+- **Launcher mode** (per TV, set by **Admins**, default **off**; part of the display info): the app
+  switches its own **home entry point** on (Android lists it as a home app) or off. The firmware spares
+  the **default home app** from the standby force-stop, so the service keeps running in standby and
+  brings the menu up when the screen turns on (P2: 0.4–2.9 s after the screen came on; the network and
+  the streams back about 10–20 s later).
+- **Off** works fully from the server: Android falls back to the TV's own launcher at once. It is the
+  **Admins' fallback** whenever launcher mode causes trouble on a TV or a model; nobody needs to be at
+  the TV.
+- **On** can only **offer** the app: Android lets no app make itself the default home app. Someone at the
+  TV chooses it once (the TV's home app settings, or Android's own question which home app to use); the
+  choice survives app updates, but switching launcher mode off and on again needs it again. Until it is
+  chosen, the staff screen offers **Set as home app** (§11.7), so a dismissed choice can be made later.
+  How the TV asks for that choice by itself → O16.
+- The TV reports whether it is the default home app (§10.7); the GUI shows it.
+- The remote's **Home key** still opens the TV's own launcher on the P2 firmwares (the firmware starts it
+  directly), so Home and the TV's settings stay reachable (§11.1); the menu comes back after 15 minutes
+  or at the next wake.
 
 ### 11.4 Persistent state on the TV
 | Item | Set when | Cleared when |
@@ -1469,7 +1525,7 @@ Bringing a screen to the front needs "Display over other apps"; a foreground ser
 | **Revoked** flag | revocation detected | **only** by a successful registration |
 | **Archived** flag | the server says the TV is archived | the server says it's un-archived; wipe |
 | **Assignment state**: assigned / none / slot archived | from the server | wipe |
-| **Display info**: rotation, TV language, display path setting, TV, store and franchise names | from the server, at registration and on every change | wipe |
+| **Display info**: rotation, TV language, display path setting, launcher mode, TV, store and franchise names | from the server, at registration and on every change | wipe |
 | Cached **menu image** + its hash | a download completes and is verified | replaced by a new one; TV archived; slot archived; slot unassigned (derived); wipe |
 | Cached **placeholder** + its hash | a download completes and is verified | replaced by a new one; the server answers "none"; wipe |
 | **Prepared picture** of each (encoded video, §11.7), with the image hash, rotation and display size it was made for | preparation finishes | the TV has switched to a newer one; its image is cleared; wipe |
@@ -1522,8 +1578,13 @@ if there is no placeholder, the **full-screen text fallback**.
 | Placeholder | The placeholder image, plus the **diagnostic overlay** in the **bottom-right corner**: small text on a contrasting background so it stands out, with franchise, store, TV name and status text |
 | Text fallback | Full-screen text: franchise, store, TV name and status text |
 | Update needs confirmation | Only where Android insists on confirming an install (§11.12): a small note in the **bottom-left corner**, in the overlay's style (small text, contrasting background), e.g. "Update available: press OK to install" |
+| Setup unfinished | Launcher mode on, but the app isn't the home app (§11.3): the same kind of note, e.g. "Setup unfinished: hold OK". Below the update note when both apply |
+| Staff screen | Opened by a **long press of OK** on any of the app's screens; closed by **Back** or after **30 s** without a key press. Shows: **pending actions**, each only while it applies: **Install update** (opens Android's confirmation for an update waiting for one) and **Set as home app** (launcher mode on, the app not the home app: Android's home-role dialog where the TV has one, otherwise the TV's home app settings, → O16); a **read-only status**: TV name, store, connected or not, app version, home app yes / no; and **TV settings** (opens the TV's own settings). Nothing on it changes what the server decides (rotation, language, launcher mode, display path): it only completes what Android insists a person confirms (agreed 2026-12-07) |
 - **No Android ID** in the overlay or the text fallback: those are visible to every customer. The
   Android ID is shown only on the registration screen (and on the GUI's TV detail page).
+- The **staff screen** and the notes use the TV's language like every other text (§11.13: the per-TV
+  setting, "System default" = the system language); it has no language selector. (derived) Its status
+  shows only what the TV has: before registration, no TV or store name.
 - **Neutral status texts** (they don't expose the architecture):
 
   | Case | Text |
@@ -1552,8 +1613,19 @@ hardware plane at the panel's resolution.
 - **Display size**: the panel's resolution when the video path works, never larger than the image
   received (a 4K panel gets the 1080p image, encoded at 1080p and scaled by the decoder). Sizes an
   encoder refuses (e.g. 1366 wide, not a multiple of 16) are padded and cropped on display (impl.).
+  Whether a size is refused is found by **trying it**: the size limits Android reports for an encoder or
+  decoder can't be trusted (P2, 2026-12-07: both models' software encoder claims to refuse every size
+  used, even 1280 × 720, and encodes them all; a decoder that claims to refuse portrait sizes decodes
+  them).
+- **Only where it gains something** (agreed 2026-12-05, after the second TV model): if the TV's interface
+  is already drawn at its display mode's size (e.g. 1280 × 720 on a 1280 × 720 output), the video layer
+  can't be sharper. The TV then **prepares nothing** and shows the image in a **normal view** at the
+  interface's size. It compares the two sizes itself, at every start: a local drawing decision, like
+  the fallback below.
 - **According to its capabilities**: a TV without a usable encoder, or whose video path fails, falls back
-  to drawing the image in a normal view. It reports which path it uses (§10.7); the server only shows
+  to drawing the image in a normal view. It reports which path it uses and why (§10.7): **video layer**,
+  or **normal view** because the interface is at the display size, there is no usable encoder, the video
+  path failed, a picture failed to prepare, or the display path setting says so. The server only shows
   it.
 - **A picture that fails to prepare** (e.g. the encoder runs out of memory on one image) is shown in a
   normal view instead; the TV tries the video path again on its next start and reports "normal view"
@@ -1618,7 +1690,10 @@ The event-by-event reactions are in §10.6. In addition:
 - While the screen is off, the **15-minute timer is paused**; when the screen turns on, the menu comes
   up at once (§11.3).
 - Brands differ: a TV that cuts the network or suspends in standby goes **offline** instead; a
-  "picture off" mode that Android still considers "screen on" counts as visible / hidden.
+  "picture off" mode that Android still considers "screen on" counts as visible / hidden. A firmware
+  that force-stops the app in standby (§11.3) makes the TV **offline** until the app runs again.
+- P2 (2026-12-07): both models drop Wi-Fi in standby, so a TV in standby is **offline** after the grace
+  period even in launcher mode, and back online within about 20 s of the wake.
 - Independently, the 15-minute timer brings the menu back if the permission is granted (§11.3).
 
 ### 11.12 App updates
@@ -1652,7 +1727,9 @@ The event-by-event reactions are in §10.6. In addition:
   every later one was silent.
 - Where Android still insists on a confirmation (on **Android 11** always; elsewhere the first update
   after sideloading), the TV shows the **"Update available"** note (§11.7) and Android's dialog opens
-  only when someone presses OK on the remote: it never pops up by itself over the menu. On some models
+  only when someone presses OK on the remote: it never pops up by itself over the menu. If it is
+  dismissed, the note stays, and OK, or **Install update** on the staff screen (§11.7), opens it again.
+  On some models
   Android asks on **every** update, even when the app installed itself (the second TV model, P1,
   2026-12-05): there every update waits for someone to press OK.
 - **Installation right after registration** (agreed 2026-12-05): someone is at the TV during setup
@@ -1699,12 +1776,17 @@ The event-by-event reactions are in §10.6. In addition:
 
 ### 11.14 First-time TV setup (checklist)
 1. Sideload the APK once (USB or adb).
-2. Grant **"Display over other apps"** and **"Install unknown apps"**.
+2. Grant **"Display over other apps"** and **"Install unknown apps"** where the TV offers their
+   settings screens (§11.2).
 3. Switch off the brand's own auto power-off, if it has one.
-4. Make sure the store network allows outbound traffic to the TV port (**8443**).
+4. Make sure the TV can reach the TV port (**8443**): outbound through the store network, or through the
+   company VPN (→ O15).
 5. Open the app, note the code on the screen, and register the TV in the GUI (code check).
 6. Stay at the TV until, right after registration, the app installs the update (or reinstalls itself)
    and restarts (§11.12); confirm Android's dialog when it appears.
+7. If the TV is to run in **launcher mode** (§11.3): once an Admin has switched it on, choose the app as
+   the TV's home app (staff screen → **Set as home app**, §11.7; → O16), and check in the GUI that the
+   TV reports "home app: yes".
 
 ### 11.15 App signing key
 - Separate from the CA: a private key plus a **self-signed certificate** in a password-protected
@@ -1793,9 +1875,12 @@ The event-by-event reactions are in §10.6. In addition:
   - **active** TVs whose menu has been **hidden for more than 30 minutes** ("screen off" doesn't count);
   - **active** TVs running an **outdated app version for more than 7 days** (counted from when the
     first version newer than the one the TV runs was **released to that TV**, §11.12);
-  - **active** TVs whose display path setting is **automatic** but which report **normal view**: their
-    encoder or video path doesn't work, so their menu is probably drawn below the panel's resolution
-    (§11.7; agreed 2026-12-05);
+  - **active** TVs whose display path setting is **automatic** but which report **normal view because
+    something failed** (no usable encoder, video path failed, a picture failed to prepare): their menu is
+    probably drawn below the panel's resolution (§11.7; agreed 2026-12-05). A normal view because the
+    interface is already at the display size is not listed;
+  - **active** TVs whose **launcher mode is on** but which report that the app **isn't the home app**:
+    their menu won't come back after a standby (§11.3) (derived);
   - TVs with a **waiting re-key request**;
   - **CA expiry**: server TLS certificate ≤ 60 days, TV intermediate ≤ 1 year, server intermediate
     ≤ 2.5 years before expiry;
@@ -1840,10 +1925,10 @@ The event-by-event reactions are in §10.6. In addition:
     Archived / Revoked / Expired.
 - **Detail page**, tabs **Overview** and **History**:
   - **Display**: rotation; language; slot (**Change slot** / **Unassign**); **app plan** (Admins); **display path
-    setting** (automatic / normal view; Admins);
+    setting** (automatic / normal view; Admins); **launcher mode** (on / off; Admins);
     **serving info**: size, orientation, version and a thumbnail of the image the TV currently gets.
   - **Device**: connection (+ menu visible / hidden / screen off), last seen, **resolution**, **display
-    path** (video layer / normal view), **Android ID**,
+    path** (video layer / normal view), **home app** (yes / no), **Android ID**,
     **device model**, app version, permissions (auto-start, install updates), cert code, cert expiry,
     registered date + user.
   - **Re-key request box** when one is waiting: code, first seen, and **Replace certificate**, disabled
@@ -1852,7 +1937,7 @@ The event-by-event reactions are in §10.6. In addition:
 - **Resolution** is reported by the TV (with every re-check); it is read-only in the GUI and never set
   by users.
 - **Edit** (managers and admins): name, description, store, rotation, **language**, slot (takes effect
-  at once); Admins also the **app plan** and the **display path setting**.
+  at once); Admins also the **app plan**, the **display path setting** and **launcher mode**.
   - **Changing the store unassigns the slot** by default (the TV shows "No menu assigned"); the dialog
     may offer picking a new slot right away.
   - **Changing rotation across orientations** (0°/180° ↔ 90°/270°) also **unassigns the slot**; within
@@ -2009,6 +2094,9 @@ Used in the Register dialog and in TV edit.
 
 ### 13.3 Clock
 - The server host's clock must be synced via **NTP** (§9.4).
+- TV clocks can't be trusted: one P2 model has no clock that runs while it is unplugged and starts every
+  boot on 17 September 2025 until the network sets it (2026-12-07). This is why the TV goes by server
+  time only (§9.4). Its own log shows those dates for the first minutes after a boot.
 
 ### 13.4 Accepted risks
 - A server clock that jumps far ahead makes TVs re-register and can leave their last known server time
@@ -2026,7 +2114,8 @@ Used in the Register dialog and in TV edit.
 4. Build the APK with the TV hostname and port and the root CA certificate built in.
 5. Register the GUI app in Entra (single tenant) with the app roles `MenuManager` and `Admin`, assigned
    to the two groups; put the client credential and its expiry date into the server configuration.
-6. DNS for both hostnames; publish ports 443 and 8443 only; start the three containers.
+6. DNS for both hostnames; publish ports 443 and 8443 only (8443 only on the VPN interface if the TVs
+   use the VPN → O15); start the three containers.
 7. If the stores reach the internet through one shared address, raise the registration limits (§9.2).
 
 ---
@@ -2123,7 +2212,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 | HTTP | **OkHttp**; hand-written client; **kotlinx.serialization** |
 | SSE | OkHttp's SSE add-on; reconnect, backoff, jitter and heartbeat timeout are our own code |
 | Persisted state | **DataStore** for display info, assignment state, flags, last known server time and the pending request; images, prepared pictures and the APK as files in internal storage. `allowBackup=false` plus extraction rules that exclude everything |
-| Image display | Android's own image decoder (no Glide or Coil) draws the picture (rotation, fit with black bars, transparency on black, scaling) into a bitmap at the display size; **MediaCodec** encodes it as a short H.264 clip, saved to a file, and decodes it onto a **SurfaceView** (the hardware video plane), reusing the decoder for a flash-free switch. Fallback: the bitmap in a normal view (§11.7) |
+| Image display | Android's own image decoder (no Glide or Coil) draws the picture (rotation, fit with black bars, transparency on black, scaling) into a bitmap at the display size; **MediaCodec** encodes it as a short H.264 clip, saved to a file, and decodes it onto a **SurfaceView** (the hardware video plane), reusing the decoder for a flash-free switch. Normal view instead (the bitmap at the interface's size) where the interface already runs at the display size, and as the fallback (§11.7) |
 | Keys | Android Keystore, EC P-256, signing only, no validity dates; the issued certificate is stored with the key |
 | Certificate request | **Bouncy Castle** PKCS#10 builder, signed by the Keystore key |
 | Client certificate | A small key manager that hands OkHttp the Keystore key and certificate |
@@ -2149,7 +2238,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 - **Updating**: a release tag makes CI push version-tagged images to GHCR; on the host, set the version in
   `.env`, then `docker compose pull` and `docker compose up -d`. Migrations run at server start.
 - **Host**: Linux with Docker Engine and the Compose plugin; NTP through chrony or systemd-timesyncd
-  (§13.3); the firewall allows only 443, 8443 and SSH.
+  (§13.3); the firewall allows only 443, 8443 and SSH (8443 only from the VPN if the TVs use it → O15).
 - **Backup tool and destination**: open → O12.
 
 ### 14.7 Testing
@@ -2163,7 +2252,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 | All | TV simulator | **`tvsim`** (Go) speaks the real TV protocol (key, registration, SSE, re-check, conditional downloads, reports). Used for GUI development and demos without TVs, **load tests** (~300 TVs, reconnect after a server restart) and protocol checks (it shares only the API definition with the server) |
 | TV app | Unit (PC) | The state machine (every start-up row of §11.5), backoff and jitter, and the **trust manager** against test certificates from the CA tool (valid, wrong role, four certificates, expired, "not before" in the future = must pass) |
 | TV app | Emulator (CI) | Keystore key generation, certificate request, mutual TLS against a test server; Android TV emulators at API 30 and the latest API |
-| TV app | Real TVs | A **manual checklist per release** on the TV models in use: start on boot, standby and wake, the 15-minute return, update install, permissions, the brand's auto power-off, the display path (video layer at the panel's resolution, preparation time, flash-free switch, the picture shown at once after a restart) |
+| TV app | Real TVs | A **manual checklist per release** on the TV models in use: start on boot, standby and wake, the 15-minute return, update install, permissions, the brand's auto power-off, the display path (video layer at the panel's resolution, preparation time, flash-free switch, the picture shown at once after a restart), whether standby stops the app, launcher mode (the menu back after a wake, the Home key), the staff screen (long press of OK, its pending actions after a dismissed dialog), reconnecting when the network returns |
 | GUI | Components | **Vitest** with React Testing Library: orientation picker, slot-picker mismatch warning, delete-button rules, message codes |
 | GUI | End to end | **Playwright** against the full stack in Docker Compose, with the fake sign-in provider and `tvsim` as TVs |
 | GUI, TV app | Translations | CI checks that every key and every server message code exists in English, Russian and Kyrgyz |
@@ -2206,8 +2295,10 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | TV image identity in the protocol | Version numbers | SHA-256 hash of the exact file, checked by conditional download (TV sends its hash; "not modified" or the new file) — versions are per slot and can coincide |
 | Created / updated | Fields on slots only | "Created" and "Last changed" on all detail pages, read from the history log |
 | TV resolution reporting | Physical panel resolution, reported at registration (and re-key) only; later the resolution the app can draw at | The resolution the TV displays menus at (through the video layer: the panel's), sent with every re-check; the server compares (2026-12-05) |
-| Drawing the menu on the TV | The image drawn in a normal view, at the resolution the interface runs at (720p on the sample) | Prepared once per image and setting, encoded on the TV as a one-frame video and shown through the hardware video decoder at the panel's resolution; normal view only as a fallback (2026-12-05, after PoC P5) |
+| Drawing the menu on the TV | The image drawn in a normal view, at the resolution the interface runs at (720p on the sample) | Prepared once per image and setting, encoded on the TV as a one-frame video and shown through the hardware video decoder at the panel's resolution; normal view only as a fallback (2026-12-05, after PoC P5), and where the interface already runs at the display size: there the TV prepares nothing (2026-12-05, after the second TV model; the TV decides, reporting the reason) |
 | Permissions reporting | With the re-check and whenever they change | With every re-check; the TV stores and compares nothing |
+| Home-launcher role | Rejected together with the kiosk lock (§15.2; the launcher part retired from there 2026-12-07): Home and the OEM settings must stay reachable | **Launcher mode**, optional per TV, set by Admins, default off (2026-12-07, after P2): the P2 firmwares force-stop every app but the home app in standby, so only the home app's menu returns after a wake. The Home key still opens the TV's own launcher there, so the reason for the rejection no longer applies (§11.3) |
+| Reconnecting after a network outage | Only the backoff (§10.5): a TV whose network returned during a wait of up to 60 s waited it out | When the network comes back, a waiting connection retries within its own network-back window (≈ 0–10 s), independent of the backoff (2026-12-07) |
 | Thumbnails | History thumbnails only | One per uploaded file, made at upload; used for history entries and as GUI previews |
 | Menu scheduling | Rejected: one fixed set per slot, changed by hand; then briefly (O13) a scheduled time per change | **Menu update plans** (2026-12-05): franchises must have one (the default menu plan, "at once" to begin with), slots may; TVs have none (their slot changes take effect at once); changes go live at the plan's time, held on the server (§5.11, §6.8) |
 | Installing app updates | "Update available" note; Android's dialog only when someone presses OK; then briefly (O14) a nightly install window opened by the server, with the APK downloaded ahead | Installed automatically as soon as downloaded and verified; released to each TV at once or at its **app update plan's** time, nothing ahead (2026-12-05). Silent on Android 12+ once the app installed the version it replaces (seen on the sample in P1); the note and OK remain only where Android insists on a confirmation |
@@ -2218,6 +2309,7 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | The first update after sideloading | Confirmed through the "Update available" note whenever the first update came; a self-reinstall during setup was to be checked in P2 | **Installed right after registration**, while someone is at the TV: the available update, downloaded at once, or else a one-time reinstall; Android's dialog opens by itself (§11.12, 2026-12-05). An on-screen offer with OK first was considered and dropped: two presses instead of one |
 | A TV's menu plan | Required on every TV (default menu plan); governed the TV's slot changes, held as a pending slot change, with discard rules, a check at release and exceptions for TVs without a slot | **No menu plans on TVs**: every slot change on a TV takes effect at once. The slot's own plan covers rollouts (2026-12-05) |
 | Re-check: app version | The latest app version; the TV compares it with its own | "Update available: yes / no"; the server compares with the version the TV reports (2026-12-05) |
+| Confirmations at the TV | No screen of its own: only the "Update available" note, and OK opens Android's dialog | A **staff screen** behind a long press of OK (§11.7): the pending actions (Install update, Set as home app), a read-only status, the TV's settings. A note per pending action stays. Considered and dropped: notes only, with no screen (nothing to check the TV with locally); opening it with a short OK (a stray press would open it) (2026-12-07) |
 | Plan lifecycle | Active ⇄ archived → deleted, like other entities (2026-12-05) | No archiving: a plan exists or is deleted; deleting one in use moves its users to a replacement; one-off plans are deleted after running (same day) |
 
 ### 15.2 Rejected alternatives
@@ -2232,7 +2324,7 @@ Don't propose these again without a new reason.
 | Pinning the server intermediate's key in the APK | Every rotation would need an app update; the TV checks the role instead |
 | A revocation list (CRL) on the TV | The server checks every certificate against its records |
 | Device owner mode | Needs a factory reset and adb per TV. It would have given silent updates, but those turned out possible without it on Android 12+ (P1) |
-| Kiosk lock, home-launcher role | Home and the OEM settings must stay reachable |
+| Kiosk lock | Home and the OEM settings must stay reachable |
 | Automatically revoking the old record when the same Android ID registers again | A forged request plus a careless approval would knock out a real TV |
 | Refusing such requests with a message on the TV | Nothing may happen on the TV: neutral re-key flow instead |
 | A GUI link between records that share an Android ID | Clutter |
@@ -2286,7 +2378,8 @@ Still open for the implementation stage:
   scheme of the TV endpoints.
 - Folder layout inside the images folder.
 - Translation file format of the TV app (Android string resources are the natural choice).
-- Exact backoff and jitter values within the agreed ranges; how often a failed renewal is retried.
+- Exact backoff and jitter values within the agreed ranges, and the exact network-back window (§10.5);
+  how often a failed renewal is retried.
 - The deployment file's format for TV app builds (§14.5).
 - Rate limiting and stream caps (implementation of the agreed limits).
 - A `.gitattributes` file to pin line endings (the working copy is on Windows).
@@ -2310,6 +2403,50 @@ them as "→ O*n*".
   Blob Storage.
 - The agreed rules (§13.2) apply regardless: weekly, 8 weekly + 12 monthly copies, encrypted and
   access-restricted, restore tested.
+
+**O15 — How the TVs reach the server: the public TV port or the company VPN** (§3.2, §3.3, §11.14,
+§13.5, §14.6). Opened 2026-12-06; to be decided before M9's week-long run in a store, which uses the
+chosen path.
+- The store networks are the operator's own: the TV port is allowed there and nothing inspects TLS.
+  Only the upstream provider might block the port. The company already runs a **WireGuard** VPN.
+- **VPN variant**: the server host joins the VPN as one more network interface. The **TV listener** is
+  published **only on the VPN interface**; the **GUI** stays on the public interface (Let's Encrypt
+  unchanged). The TV hostname resolves to the server's VPN address: in the stores' DNS, or through a
+  public DNS record holding the private address (some routers drop such answers as DNS rebinding).
+- **Unchanged** either way: the APK (it has the hostname, never an address), the server certificate
+  (issued for the hostname), the GUI, and the Compose file apart from the TV port's address.
+- To configure for the VPN variant (setup guide, §13.5):
+  - Docker publishes a port only on an address that exists: start Docker after WireGuard, or publish
+    the TV port on all interfaces and allow it only on the VPN interface in Docker's `DOCKER-USER`
+    chain (Docker's port publishing bypasses host firewalls such as ufw).
+  - MSS clamping on the tunnels: otherwise large downloads (menu images, APKs) can stall while the
+    small heartbeats still pass.
+  - If the stores' traffic reaches the server translated to one address, raise the per-address limits
+    (§9.2).
+- Recommendation: **the VPN**. The TV endpoints that work without a certificate (registration and
+  time) are then reachable only from the company's own sites, and the provider can't block the port.
+  It needs no change to the app.
+
+**O16 — How a TV in launcher mode gets chosen as the home app** (§11.3, §11.14, §12.3). Opened
+2026-12-07.
+- Launcher mode is set by Admins on the server, but Android lets no app make itself the default home
+  app: switching launcher mode on only offers the app. Someone at the TV has to choose it once, and
+  again after launcher mode was switched off and on. P2 saw two behaviours when the app's home entry
+  point was switched on: one model fell back to Android's question which home app to use (shown at the
+  next home request), the other kept the TV's own launcher until the app was chosen in the home app
+  settings.
+- Options:
+  - **(a)** A setup step only (§11.14 step 7): the person setting up the TV chooses the app in the home
+    app settings. The Dashboard lists TVs in launcher mode that aren't the home app.
+  - **(b)** As (a), plus: when launcher mode is on and the app isn't the home app, the app asks Android
+    for the home role itself (Android's own dialog, one confirmation at the TV, like an update's), each
+    time its screen is shown until it is chosen. To verify on the P2 models: whether the firmware has
+    that dialog.
+- Either way, the staff screen's **Set as home app** (§11.7, agreed 2026-12-07) opens the dialog where
+  it exists, otherwise the home app settings, so a dismissed choice can always be made later; the
+  "Setup unfinished" note points to it.
+- Recommendation: **(b)** if the dialog exists on the TV models, otherwise **(a)**. Either way the
+  choice needs a person at the TV once.
 
 O1–O11, found while compiling this specification, were all resolved on 2026-12-04 as recommended:
 O1 server chain checked by expiry only (§9.3, §9.4) · O2 re-key request moves to Pending when the old

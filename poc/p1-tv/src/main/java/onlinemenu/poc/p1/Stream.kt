@@ -22,6 +22,16 @@ fun retryDelay(attempt: Int): Long {
 }
 
 /**
+ * When the TV's network comes back, a connection that is waiting to retry doesn't wait out its backoff: it
+ * reconnects after a random delay within this window (agreed 2026-12-07). A setting of its own, so a
+ * longer backoff later doesn't slow the return after a router reboot; the window still spreads the TVs of
+ * all stores, whose routers reboot at about the same time.
+ */
+const val NETWORK_BACK_WINDOW_MS = 10_000L
+
+fun networkBackDelay(): Long = Random.nextLong(NETWORK_BACK_WINDOW_MS + 1)
+
+/**
  * The main SSE stream (SPEC §10.2, §10.5): heartbeats carry the server time; no data for 75 s
  * (2.5 heartbeats) = dead connection; reconnect with [retryDelay]. A "revoked" event or answer stops it
  * for good; so does "unknown". All state is touched on the main thread only.
@@ -30,6 +40,8 @@ class Stream(private val log: (String) -> Unit, private val changed: () -> Unit)
     private val main = Handler(Looper.getMainLooper())
     private var source: EventSource? = null
     private var attempt = 0
+    private val retryToken = Any()
+    private var retryPending = false
 
     var running = false
         private set
@@ -108,7 +120,8 @@ class Stream(private val log: (String) -> Unit, private val changed: () -> Unit)
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                val answer = response?.let { r -> "HTTP ${r.code} ${runCatching { r.body?.string() }.getOrNull().orEmpty().trim()}" }
+                // A response that was accepted (200) and then broke off is a dropped connection, not a refusal.
+                val answer = response?.takeUnless { it.isSuccessful }?.let { r -> "HTTP ${r.code} ${runCatching { r.body?.string() }.getOrNull().orEmpty().trim()}" }
                 main.post {
                     if (eventSource !== source) return@post
                     markClosed()
@@ -117,7 +130,7 @@ class Stream(private val log: (String) -> Unit, private val changed: () -> Unit)
                         log("Stream refused: $answer: stopping, no reconnect")
                         stop()
                     } else {
-                        log("Stream failed: ${answer ?: describe(t)}")
+                        log(if (answer != null || response == null) "Stream failed: ${answer ?: describe(t)}" else "Stream dropped: ${t?.let(::describe) ?: "connection ended"}")
                         askTime()
                         retry()
                     }
@@ -131,7 +144,22 @@ class Stream(private val log: (String) -> Unit, private val changed: () -> Unit)
         val delay = retryDelay(attempt)
         attempt++
         log("Reconnecting in %.1f s".format(delay / 1000.0))
-        main.postDelayed({ if (running) connect() }, delay)
+        schedule(delay)
+    }
+
+    private fun schedule(delay: Long) {
+        main.removeCallbacksAndMessages(retryToken)
+        retryPending = true
+        main.postAtTime({ retryPending = false; if (running) connect() }, retryToken, SystemClock.uptimeMillis() + delay)
+    }
+
+    /** Main thread: the TV's network came back. A waiting retry is replaced by one within the window. */
+    fun networkBack() {
+        if (!running || !retryPending) return
+        val delay = networkBackDelay()
+        attempt = 0
+        log("Stream: network back, reconnecting in %.1f s instead of waiting out the backoff".format(delay / 1000.0))
+        schedule(delay)
     }
 
     /** When the main connection fails, the TV asks the time endpoint (SPEC §9.4). */

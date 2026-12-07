@@ -17,9 +17,14 @@ full-screen; a Go server with PostgreSQL; a React admin GUI behind Caddy.
   before recording it. Decisions go into `docs/SPEC.md`, including the decision log (§15) and open
   points (§17); update this file only when its rules, layout or map change.
 - **Batch spec edits**: record decisions when a topic is finished, not after each one.
+- **Warn about every spec or guide change**: whenever `docs/SPEC.md` or this file changes, the reply
+  that changes it says so in a warning in CAPITALS and in red (a `diff` code block whose lines start
+  with `-`), naming the sections changed.
 - **Commit only when the user asks.**
 - **Ask** about genuinely ambiguous requirements; don't invent answers.
 - **Small, separately testable increments**; no abstraction or folder before a task needs it.
+- **Testing**: one concept (PoC or task) at a time, never two in parallel. A check that has to run on
+  several devices runs on all of them **at the same time**, not one device after another.
 - The spec's tables are the tests: operation reference (§6.7), TV reactions (§10.6), start-up states
   (§11.5).
 
@@ -28,8 +33,10 @@ full-screen; a Go server with PostgreSQL; a React admin GUI behind Caddy.
   download, prepare, then swap; drops only on the server's signal. The TV reports facts about itself
   (resolution, display path, permissions, screen state, app version) and stores or compares nothing
   about them; the server compares. Its caches (image files with their hashes, prepared pictures) only
-  save work: whether to reuse one is the TV's only local decision. Exceptions: the TV's own certificate
-  renewal and expiry, and the time endpoint (§10, §11).
+  save work: whether to reuse one is a local decision. So is how it draws under the "automatic" display
+  path: video layer or normal view, by its capabilities and by whether its interface already runs at
+  the display size; it reports the path and why (§11.7). Exceptions: the TV's own certificate renewal
+  and expiry, and the time endpoint (§10, §11).
 - **Unstable networks are normal** (hard requirement): everything reconnects by itself, a dropped
   connection loses nothing, and no feature depends on the network being up at a given time (§1.4).
 - **Server time only** on the TV: the server chain is checked by expiry only, never "not before",
@@ -67,4 +74,4 @@ Docker Compose with Caddy, GitHub Actions + GHCR. Line endings LF.
 | 14 | Technology choices: repository, server, database, GUI, TV app, deployment, testing |
 | 15 | Decision log: superseded and rejected alternatives (don't re-propose rejected ones without a new reason) |
 | 16 | Deferred to implementation |
-| 17 | Open points (O12: backup tool and destination) |
+| 17 | Open points (O12: backup tool and destination; O15: TVs over the public port or the company VPN; O16: how a TV in launcher mode gets chosen as the home app) |

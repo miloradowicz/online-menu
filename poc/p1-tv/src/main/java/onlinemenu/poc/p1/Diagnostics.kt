@@ -2,14 +2,18 @@ package onlinemenu.poc.p1
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.AlarmManager
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.Display
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -17,9 +21,13 @@ import java.util.Locale
 const val ACTION_OVERLAY = Settings.ACTION_MANAGE_OVERLAY_PERMISSION
 const val ACTION_INSTALL = Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES
 
-/** The facts P0 would have read with adb (IMPLEMENTATION_PLAN.md §3, P0). */
-fun diagnostics(activity: Activity): String {
-    val pm = activity.packageManager
+/**
+ * The facts P0 would have read with adb (IMPLEMENTATION_PLAN.md §3, P0), plus P2's: the routes that could
+ * replace "Display over other apps" (home app, accessibility), exact alarms, battery optimisation. Works
+ * from the service as well as from the screen.
+ */
+fun diagnostics(context: Context): String {
+    val pm = context.packageManager
     val out = StringBuilder("=== Diagnostics ===\n")
     fun line(label: String, value: Any?) = out.append(label).append(": ").append(value).append('\n')
 
@@ -31,11 +39,11 @@ fun diagnostics(activity: Activity): String {
     line("Leanback only", pm.hasSystemFeature("android.software.leanback_only"))
     line("Television feature", pm.hasSystemFeature("android.hardware.type.television"))
     line("Google Play services", runCatching { pm.getPackageInfo("com.google.android.gms", 0).versionName }.getOrElse { "absent" })
-    line("Android ID", Settings.Secure.getString(activity.contentResolver, Settings.Secure.ANDROID_ID))
+    line("Android ID", Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID))
 
-    val bounds = activity.windowManager.currentWindowMetrics.bounds
-    line("App draws at", "${bounds.width()} × ${bounds.height()} (density ${activity.resources.displayMetrics.densityDpi} dpi)")
-    activity.display?.let { d ->
+    context.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.let { d ->
+        val m = context.createDisplayContext(d).resources.displayMetrics
+        line("App draws at", "${m.widthPixels} × ${m.heightPixels} (density ${m.densityDpi} dpi)")
         line("Display mode", "${d.mode.physicalWidth} × ${d.mode.physicalHeight} @ %.0f Hz".format(d.mode.refreshRate))
         line("Supported modes", d.supportedModes.joinToString { "${it.physicalWidth}×${it.physicalHeight}@%.0f".format(it.refreshRate) })
     }
@@ -49,19 +57,29 @@ fun diagnostics(activity: Activity): String {
     }
 
     // The two one-time permissions (SPEC §11.2): granted? can their settings screens be opened?
-    line("Display over other apps", "granted ${Settings.canDrawOverlays(activity)}; settings screen: ${screen(activity, ACTION_OVERLAY)}")
-    line("Install unknown apps", "granted ${pm.canRequestPackageInstalls()}; settings screen: ${screen(activity, ACTION_INSTALL)}")
+    line("Display over other apps", "granted ${Settings.canDrawOverlays(context)}; settings screen: ${screen(context, ACTION_OVERLAY)}")
+    line("Install unknown apps", "granted ${pm.canRequestPackageInstalls()}; settings screen: ${screen(context, ACTION_INSTALL)}")
+    // P2: other routes for bringing the menu to the front, if "Display over other apps" can't be granted.
+    line("Default home app", pm.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY)
+        ?.activityInfo?.packageName ?: "none")
+    line("Home app settings screen", if (Intent(Settings.ACTION_HOME_SETTINGS).resolveActivity(pm) != null) "available" else "NOT AVAILABLE")
+    line("Developer options", "switched on ${Settings.Global.getInt(context.contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1}; " +
+        "settings screen: ${if (Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).resolveActivity(pm) != null) "available" else "NOT AVAILABLE"}")
+    line("Accessibility settings screen", if (Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).resolveActivity(pm) != null) "available" else "NOT AVAILABLE")
+    line("Exact alarms", if (Build.VERSION.SDK_INT >= 31) "allowed ${context.getSystemService(AlarmManager::class.java).canScheduleExactAlarms()}" else "allowed (before Android 12)")
+    line("Battery optimisation", "ignored for this app ${context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)}")
 
     // The TV's own key and certificate.
     line("TV key", if (TvKeys.hasKey()) "present, ${TvKeys.securityLevel()}, code ${TvKeys.code()}" else "none")
     line("TV certificate", TvKeys.issuedCertificate()?.let { "issued by ${it.issuerX500Principal.name}, expires ${it.notAfter}" } ?: "none")
 
     // Clocks: the TV's own vs the last known server time.
-    val serverTime = Net.store.serverTime
     line("Device clock", Date())
-    line("Last known server time", "${Date(serverTime)} (device clock is %+d s off)".format((System.currentTimeMillis() - serverTime) / 1000))
+    line("Last known server time", Date(Net.store.serverTime).toString() +
+        (Net.store.clockOffsetMs?.let { " (device clock %+d s off, measured when the last server time arrived)".format(it / 1000) } ?: ""))
+    line("Device up", "${hms(SystemClock.elapsedRealtime())}, CPU asleep ${hms(SystemClock.elapsedRealtime() - SystemClock.uptimeMillis())} of it")
     line("App", "version ${BuildConfig.VERSION_CODE}, built ${Date(BuildConfig.BUILD_TIME)}, server ${BuildConfig.SERVER_URL}")
-    line("Installed by", runCatching { pm.getInstallSourceInfo(activity.packageName).installingPackageName }.getOrElse { "unknown ($it)" })
+    line("Installed by", runCatching { pm.getInstallSourceInfo(context.packageName).installingPackageName }.getOrElse { "unknown ($it)" })
     return out.toString()
 }
 
@@ -111,9 +129,9 @@ private fun keystoreTest(alias: String, strongBox: Boolean): String = try {
 }
 
 /** Whether the settings screen for this app resolves, with or without the app's package in the intent. */
-private fun screen(activity: Activity, action: String): String {
-    val pm = activity.packageManager
-    val withPackage = Intent(action, Uri.parse("package:${activity.packageName}")).resolveActivity(pm) != null
+private fun screen(context: Context, action: String): String {
+    val pm = context.packageManager
+    val withPackage = Intent(action, Uri.parse("package:${context.packageName}")).resolveActivity(pm) != null
     val general = Intent(action).resolveActivity(pm) != null
     return when {
         withPackage -> "opens for this app"

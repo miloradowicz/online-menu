@@ -34,6 +34,8 @@ class Control(private val context: Context, private val log: (String) -> Unit, p
     private var open = false
     private var everOpen = false
     private var attempt = 0
+    private val retryToken = Any()
+    private var retryPending = false
     private var downSince = 0L // when the stream was lost or first failed; 0 = open, or not tried yet
 
     private fun now() = SystemClock.elapsedRealtime()
@@ -95,7 +97,7 @@ class Control(private val context: Context, private val log: (String) -> Unit, p
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                val why = response?.let { "HTTP ${it.code}" } ?: describe(t)
+                val why = response?.takeUnless { it.isSuccessful }?.let { "HTTP ${it.code}" } ?: t?.let(::describe) ?: "connection ended"
                 main.post { if (eventSource === source) dropped(why) }
             }
         })
@@ -108,7 +110,20 @@ class Control(private val context: Context, private val log: (String) -> Unit, p
             log("Control stream ${if (everOpen) "lost" else "not available"} ($why); reconnecting by itself, not logged again until it's back")
         }
         if (!running) return
-        main.postDelayed({ if (running) connect() }, retryDelay(attempt++))
+        schedule(retryDelay(attempt++))
+    }
+
+    private fun schedule(delay: Long) {
+        main.removeCallbacksAndMessages(retryToken)
+        retryPending = true
+        main.postAtTime({ retryPending = false; if (running) connect() }, retryToken, SystemClock.uptimeMillis() + delay)
+    }
+
+    /** Main thread: the TV's network came back. A waiting retry is replaced by one within the window. */
+    fun networkBack() {
+        if (!running || !retryPending) return
+        attempt = 0
+        schedule(networkBackDelay())
     }
 
     /** Runs a command off the main thread and sends its result back; a lost answer is retried a few times. */

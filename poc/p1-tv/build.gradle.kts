@@ -24,7 +24,7 @@ android {
         // Minutes since 2026-01-01 UTC: every build is newer than the last, so it can update the app.
         val buildTime = System.currentTimeMillis()
         versionCode = ((buildTime - 1_767_225_600_000L) / 60_000).toInt()
-        versionName = "p1"
+        versionName = "p2"
         buildConfigField("String", "SERVER_URL", "\"$serverUrl\"")
         buildConfigField("String", "ROOT_PEM_B64", "\"${Base64.getEncoder().encodeToString(rootPem.readBytes())}\"")
         // The initial "last known server time" (SPEC §9.4).

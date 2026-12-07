@@ -1,5 +1,6 @@
 package onlinemenu.poc.p1
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -22,10 +23,11 @@ import kotlin.concurrent.thread
  * which build it has whenever its control stream opens and whenever the server announces a new build
  * (push, then pull: no polling, SPEC §1.4). It downloads a newer one, checks it against the server's
  * hash and installs it with PackageInstaller; the app then restarts itself. Nobody presses anything,
- * except where Android insists on a confirmation: the first update after another app (a USB file
- * manager) installed this one, after which updates are silent (Android 12+); on some models every
- * update (seen on the second TV, 2026-12-05). A check that fails is retried with [retryDelay] until it
- * gets an answer.
+ * except where Android insists on a confirmation: always on Android 11; the first update after another
+ * app (a USB file manager) installed this one, after which updates are silent (Android 12+); on some
+ * models every update (seen on the second TV, 2026-12-05). Since P2 the confirmation waits behind the
+ * menu's "Update available" note until someone presses OK (SPEC §11.12). A check that fails is retried
+ * with [retryDelay] until it gets an answer.
  */
 object Update {
     /** How long Android's answer to an installation is awaited (e.g. a confirmation nobody answers). */
@@ -37,6 +39,21 @@ object Update {
     @Volatile private var again = false // asked again while busy: check once more afterwards
     @Volatile private var installingSince = 0L // elapsedRealtime of the last commit; 0 = no answer awaited
     @Volatile private var retryAt = 0L // elapsedRealtime before which no installation is tried
+
+    /**
+     * Android's confirmation screen for an installation, while it waits for someone (P2, SPEC §11.12): the
+     * menu shows "Update available", and OK opens it. It never opens by itself over the menu.
+     */
+    @Volatile private var confirmation: Intent? = null
+
+    val confirmationPending: Boolean get() = confirmation != null
+
+    /** OK on the menu: opens Android's confirmation screen. */
+    fun openConfirmation(activity: Activity): String {
+        val c = confirmation ?: return "Update: nothing waits for a confirmation"
+        return runCatching { activity.startActivity(c); "Update: OK pressed, Android's confirmation screen opened" }
+            .getOrElse { "Update: the confirmation screen couldn't be opened: ${describe(it)}" }
+    }
 
     /** Checks for a newer build in the background; any thread. */
     fun check(context: Context) {
@@ -65,6 +82,7 @@ object Update {
     /** One check. False: it failed for a reason that may pass (network, a build caught halfway). */
     private fun checkOnce(context: Context, logFailure: Boolean): Boolean {
         val now = SystemClock.elapsedRealtime()
+        if (confirmation != null) return true // waits for someone to press OK (an older build gets updated afterwards)
         if (installingSince != 0L && now - installingSince < ANSWER_WAIT_MS) return true // Android's answer is awaited
         if (now < retryAt) return true // after a declined or failed installation; a timer checks again
         val log = { m: String -> AppLog.write(context, m) }
@@ -118,6 +136,10 @@ object Update {
 
     private fun install(context: Context, file: File) {
         val installer = context.packageManager.packageInstaller
+        // Sessions of an earlier process (e.g. one whose confirmation was never answered) are dropped.
+        val old = installer.mySessions
+        old.forEach { runCatching { installer.abandonSession(it.sessionId) } }
+        if (old.isNotEmpty()) AppLog.write(context, "Update: ${old.size} unfinished installation(s) of an earlier process dropped")
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
             if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
@@ -147,18 +169,17 @@ object Update {
                     @Suppress("DEPRECATION")
                     val confirm = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
                     val screen = confirm?.component?.flattenToShortString() ?: confirm?.action
-                    AppLog.write(context, "Update: Android asks for confirmation (screen $screen); showing it")
-                    confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)?.let { c ->
-                        runCatching { context.startActivity(c) }
-                            .onFailure { AppLog.write(context, "Update: the confirmation screen couldn't be shown: ${describe(it)}") }
-                    }
+                    AppLog.write(context, "Update: Android asks for confirmation (screen $screen); the menu shows \"Update available\", OK opens it")
+                    confirmation = confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 PackageInstaller.STATUS_SUCCESS -> {
                     installingSince = 0L
+                    confirmation = null
                     AppLog.write(context, "Update: installed")
                 }
                 else -> {
                     installingSince = 0L
+                    confirmation = null
                     retryAt = SystemClock.elapsedRealtime() + RETRY_AFTER_MS
                     AppLog.write(context, "Update: status $status ($message); trying again in 10 minutes")
                     val app = context.applicationContext
@@ -168,15 +189,14 @@ object Update {
         }
     }
 
-    /** After an update Android doesn't restart the app; SPEC §11.12 wants it to. */
+    /**
+     * After an update Android doesn't restart the app; SPEC §11.12 wants it to. The service starts, and
+     * brings the menu up (and logs whether that worked).
+     */
     class ReplacedReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            AppLog.write(context, "Updated to version ${BuildConfig.VERSION_CODE}; trying to start the app from the background")
-            val start = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .putExtra(MainActivity.STARTED_BY, SystemClock.elapsedRealtime()) // time since boot: TV clock changes don't matter
-            runCatching { context.startActivity(start) }
-                .onFailure { AppLog.write(context, "Start from the background failed: ${describe(it)}") }
-            // If it was blocked silently, the next "App started" line shows up only when opened by hand.
+            AppLog.write(context, "Updated to version ${BuildConfig.VERSION_CODE}; starting the service")
+            MenuService.start(context, MenuService.BY_UPDATE)
         }
     }
 }

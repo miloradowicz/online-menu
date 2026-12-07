@@ -14,12 +14,27 @@ class Store(context: Context) {
         get() = maxOf(prefs.getLong("serverTime", 0L), BuildConfig.BUILD_TIME)
 
     /**
+     * The device clock minus the server time, measured when the last server time arrived (for the
+     * diagnostics only; nothing uses the device clock). Null until a server time has arrived.
+     */
+    val clockOffsetMs: Long?
+        get() = if (prefs.contains("clockOffset")) prefs.getLong("clockOffset", 0L) else null
+
+    /**
      * Whether the stream should run: on unless switched off. It starts by itself whenever the TV has a
      * certificate (app start, registration), also after updates and restarts.
      */
     var streamOn: Boolean
         get() = prefs.getBoolean("streamOn", true)
         set(value) = prefs.edit().putBoolean("streamOn", value).apply()
+
+    /**
+     * Minutes after which a hidden menu is brought back (SPEC §11.3: 15). 0 = off, and 1 for quick checks:
+     * PoC test settings, set by the PoC server.
+     */
+    var returnMinutes: Int
+        get() = prefs.getInt("returnMinutes", 15)
+        set(value) = prefs.edit().putInt("returnMinutes", value).apply()
 
     /** Takes an RFC 3339 time from the server; anything earlier than the stored time is ignored. */
     fun updateServerTime(rfc3339: String) {
@@ -29,7 +44,9 @@ class Store(context: Context) {
             return
         }
         synchronized(this) {
-            if (t > serverTime) prefs.edit().putLong("serverTime", t).apply()
+            val edit = prefs.edit().putLong("clockOffset", System.currentTimeMillis() - t)
+            if (t > serverTime) edit.putLong("serverTime", t)
+            edit.apply()
         }
     }
 }

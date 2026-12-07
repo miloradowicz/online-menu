@@ -138,14 +138,30 @@ object Net {
     }
 }
 
-/** A one-line description of a failure, with its kind: TLS, timeout or network. */
+/**
+ * A one-line description of a failure, with its kind: TLS, timeout or network. Includes the suppressed
+ * exceptions: OkHttp's "exhausted all routes" carries the real failures (e.g. the server's TLS alert)
+ * only there.
+ */
 fun describe(t: Throwable?): String {
     if (t == null) return "unknown error"
-    val causes = generateSequence(t) { it.cause }.take(5).toList()
+    val all = everything(t, 0).toList()
     val kind = when {
-        causes.any { it is SSLException || it is CertificateException } -> "TLS"
-        causes.any { it is SocketTimeoutException } -> "timeout"
+        all.any { it is SSLException || it is CertificateException } -> "TLS"
+        all.any { it is SocketTimeoutException } -> "timeout"
         else -> "network"
     }
-    return "[$kind] " + causes.joinToString(" <- ") { "${it.javaClass.simpleName}: ${it.message}" }
+    return "[$kind] " + chain(t, 0)
+}
+
+private fun causes(t: Throwable) = generateSequence(t) { it.cause }.take(6)
+
+private fun everything(t: Throwable, depth: Int): Sequence<Throwable> = causes(t).flatMap { e ->
+    sequenceOf(e) + if (depth < 2) e.suppressed.asSequence().flatMap { everything(it, depth + 1) } else emptySequence()
+}
+
+private fun chain(t: Throwable, depth: Int): String = causes(t).joinToString(" <- ") { e ->
+    val own = "${e.javaClass.simpleName}: ${e.message}"
+    val suppressed = e.suppressed
+    if (suppressed.isEmpty() || depth >= 2) own else "$own [suppressed: ${suppressed.take(4).joinToString("; ") { chain(it, depth + 1) }}]"
 }

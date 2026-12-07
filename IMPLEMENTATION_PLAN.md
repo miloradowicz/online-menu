@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft for review (2026-12-04), updated with the answers to Q1–Q7 (§6) and with the spec's additions of 2026-12-05 (update plans, video-layer display, unstable networks). PoCs P1.1 and P5 done; no milestone implemented yet. |
+| **Status** | Draft for review (2026-12-04), updated with the answers to Q1–Q7 (§6) and with the spec's additions of 2026-12-05 (update plans, video-layer display, unstable networks). PoCs P1.1 and P5 done; no milestone implemented yet. 2026-12-06: the store networks are the user's own, P4 dropped (SPEC O15). |
 | **Behaviour** | `docs/SPEC.md` is the only full record; `CLAUDE.md` is the working guide. This plan changes no decision in them. Where it needs one, it asks (§6). |
 | **Technology** | As agreed in SPEC §14. |
 
@@ -78,7 +78,7 @@ Details code needs. Agreed (Q7) and recorded in SPEC §1.3, §5.1, §9.2 and §1
 | R12 | **No adb on the TVs** (apps are sideloaded from a USB drive or the web, 2026-12-04). SPEC §11.14 names adb as the fallback for granting the two permissions; if a TV hides either settings screen, there is no fallback | A TV model can't get the permissions it needs | P0 (inside the P1.2 app) checks both screens; result goes to SPEC |
 | R13 | **The firmware draws apps at 1280 × 720 on a 1920 × 1080 panel** (sample, 2026-12-04): the whole interface is scaled up, so menu text loses detail | Menus hard to read: a core requirement | **Resolved by P5** (2026-12-05): the TV encodes each picture and shows it through the video layer at the panel's resolution (SPEC §11.7). Still checked per model in P2 |
 | R14 | **The video-layer display varies by model** (SPEC §11.7): no usable encoder, sizes refused (1366 wide), slow encoding, a video plane that is scaled too, or picture processing that alters it | Menus below full resolution, or shown wrongly, on some models | P2 per model; the normal-view fallback and the Admins' display path setting (SPEC §11.7) |
-| R5 | Store networks block port 8443, **inspect TLS** (breaks client certificates), or cut idle connections | TVs can't connect, or reconnect constantly | PoC P4, **deferred**: no public host or store available now (Q3). Until then, ask the stores' network contacts about port 8443 and TLS inspection |
+| R5 | Store networks block port 8443, **inspect TLS** (breaks client certificates), or cut idle connections | TVs can't connect, or reconnect constantly | **Resolved** (2026-12-06): the store networks are your own: the port is allowed, nothing inspects TLS. If the upstream provider blocks the port, the company WireGuard VPN carries the TV traffic (SPEC O15). P4 dropped; M9's week-long run in a store tests the real path |
 | R6 | Assigning Entra groups to app roles needs Entra ID P1 or P2 | — | **Resolved**: the tenant has P1 (Q1). P3 still checks the flow |
 | R7 | The Avast APK libraries are unmaintained (SPEC §14.2, "to verify") | Fall back to `apksigner` with Java in the image | Start of M10 |
 | R8 | "Special use" foreground services can't start from boot on Android 15 (SPEC §14.5, "to verify") | No start on boot | PoC P2 |
@@ -92,7 +92,7 @@ Details code needs. Agreed (Q7) and recorded in SPEC §1.3, §5.1, §9.2 and §1
 ```
 M0 Repository ─► P0 inspect the TV sample ─► P1 mTLS PoC ─► P5 full resolution ─► P2 TV runtime PoC
                  P3 Entra PoC (local)       (before the milestones that rely on them)
-                 P4 store field test: deferred until a public host and a store are available
+                 P4 store field test: dropped (2026-12-06), covered by M9's week-long run in a store
 M1 Server foundation ─► M2 Sign-in ─► M3 Franchises & stores ─► M4 GUI foundation
    ─► M5 Image-slots & placeholders ─► M6 PKI & registration ─► M7 TV operations & protocol
    ─► M8 TV pages ─► M10 App updates ─► M11 Dashboard ─► M12 Production deployment ─► M13 Pilot
@@ -152,7 +152,7 @@ The findings go into the spec as one batch when P1 is complete.
   away, a warning when a TV isn't back within 2 minutes, and a warning when the server's own address
   disappears. The 24 h run is postponed to later on 2026-12-05.
 - Store networks reboot nightly too (about 04:00), so this is a criterion for every TV, below and in
-  P2 and P4, and a finding for the spec batch.
+  P2 and in M9's week-long run in a store (which replaced P4), and a finding for the spec batch.
 - **Second TV model** (`t950s_be30ae`, 2026-12-05): reports Android 14, but its build fingerprint is a
   MediaTek board's with an Android 9 build ID; 1280 × 720 panel; Keystore key in secure hardware (TEE);
   neither permission screen exists, "Install unknown apps" is granted anyway. **Silent updates don't
@@ -230,6 +230,18 @@ persisted and shown at once on later starts (SPEC §11.7). Seen on the way, for 
 automatically** (the PoC app has no start-on-wake), and starting it was slow and sluggish at first; the
 log showed no network at its start.
 
+**Second TV model** (`t950s_be30ae`, 2026-12-05): Android reports a 1280 × 720 output, and apps are
+drawn at 1280 × 720, so every mode is 1:1 and the video layer gains no sharpness. Preparing and
+showing still work, faster than on the sample: encoding 7.1 s (2.3 s the second time, same software
+encoder), swap on the same decoder 135–142 ms, on a new decoder 281–356 ms, picture back 289 ms after
+reopening, no flash. But the 1-px patterns show even bands in both directions, **seen by eye and in
+mode 1 as well**: something scales the picture after the app. Not overscan (the frame is fully visible on
+all four sides) and no picture-size setting exists, so most likely a **1366 × 768 panel behind the
+720p output**, stretched by about 7 %: nothing the app can change, since the chip offers only 1280 × 720
+output. Menus look slightly soft there; 1-px detail shows bands. Finding: Android doesn't report the
+panel's real resolution on such models (the reported 1280 × 720 is still what menus are displayed at, as
+SPEC §5.7 defines it).
+
 Judged by eye on the TV (no screenshots without adb): at real 1080p the lines are crisp and even;
 scaled from 720p they blur or form stripes.
 
@@ -272,6 +284,32 @@ Checked on each model, recorded as a matrix:
 **Pass criteria**: every cell of the matrix passes, or has an agreed workaround or an agreed
 limitation, e.g. "model X goes offline in standby".
 
+**Status (2026-12-07)**: running on both models (sample `t950s_be311`, "SMART_TV"; second
+`t950s_be30ae`), with the P2 app (poc/p1-tv/, version name `p2`). The PoC server moved to
+10.0.1.12; the TVs reach it through NAT. Findings went into the spec the same day (SPEC §10.5, §11.1–11.3,
+§11.7, §11.11, §13.3, §15, O16).
+
+| Check | Sample | Second model |
+|---|---|---|
+| Foreground service ("special use") | ✓ | ✓ |
+| Menu to the front from the background, without "Display over other apps" (the screen doesn't exist on either) | ✓ 1.7 s | ✓ 1.4 s |
+| Crash → restart → menu | ✓ picture 5.3 s | ✓ 3.6 s |
+| 15-minute return | ✓ 1.2 s after the timer | ✓ 1.4 s |
+| Start on boot (real power-off) | ✓ menu 8 s after "boot completed" | ✓ 3 s; no network for the first ~50 s |
+| Standby → wake, normal mode | ✗ the firmware force-stops the app 1 s after standby; manual start needed (accepted) | ✗ same |
+| Standby → wake, launcher mode (app is the default home) | ✓ not stopped; menu 2.9 s after screen on | ✓ menu 0.4 s |
+| Network back after the wake | ~10 s; streams 5–6 s later (network-back reconnect) | ~10 s; streams 0–7 s later |
+| Video layer | ✓ 1920 × 1080 (interface 1280 × 720) | normal view: interface already at the display size |
+| Silent updates | ✓ (also right after a USB reinstall) | ✗ confirmation every time (adb install avoids it) |
+| Router reboot with the menu in front | to do | to do |
+| 8 h connected with another app in front | to do (overnight) | to do |
+
+Also found: Android versions reported falsely (16 / 14), the encoder's reported size limits wrong, the
+second model's clock starts at 17 Sep 2025 on every boot, its model name changes between boots, and the
+PoC app's main thread was blocked at start-up by diagnostics, HTTP client set-up and the log (moved off
+it; a watchdog now logs every block over 0.5 s). adb works on the second model over the network
+(enabled by the user), so R12 doesn't hold for it.
+
 ### P3 — Entra sign-in with app roles (R6)
 **Question**: does the specified role model (two groups → app roles → `roles` claim) work in your
 tenant? Runs locally: Entra accepts `http://localhost` redirect addresses, so no public host is needed.
@@ -283,17 +321,13 @@ tenant? Runs locally: Entra accepts `http://localhost` redirect addresses, so no
 - Disabling the user makes the refresh fail with an error that is clearly a **rejection**, distinct
   from a network failure.
 
-### P4 — Store-network field test (R5) — deferred (no host or store available yet)
-**Question**: do real store networks let the TVs' traffic through unchanged?
-
-The P1 app runs on one TV in one real store for 72 h against a server on a public host (VPS or
-staging).
-
-**Pass criteria**
-- Port 8443 is reachable and nothing intercepts TLS.
-- Connected at least 99 % of the time.
-- Reconnects are counted and explained.
-- After the store network's nightly reboot (about 04:00), the TV is back within minutes every night.
+### P4 — Store-network field test (R5) — dropped (2026-12-06)
+It asked whether real store networks let the TVs' traffic through unchanged, since a blocked port or TLS
+inspection would have forced a redesign. The store networks are your own (port allowed, no TLS
+inspection), so what remains is configuring the path the TVs take: the public TV port or the company
+WireGuard VPN (SPEC O15). Its pass criteria (connected at least 99 % of the time, every reconnect
+explained, back within minutes after every nightly reboot) moved to M9's week-long run, which now
+takes place in a store over that path.
 
 ---
 
@@ -454,11 +488,11 @@ tests" are the table-driven tests built from SPEC §6.7.
 - **T7.2** SSE hub: connections by TV and fingerprint, heartbeats, events after commit, closing on
   revocation, re-key and expiry; online/offline and last seen.
 - **T7.3** Re-check; conditional downloads (304, ETag, refused, "none"); reports (display resolution,
-  display path, permissions, screen state, app version) compared on the server.
+  display path with its reason, home app, permissions, screen state, app version) compared on the server.
 - **T7.4** TV operations: rename, description, move, rotation (same and other orientation), language,
   assign and unassign, archive, un-archive, revoke, delete (archived and expired), re-key / Replace
   certificate (disabled while connected), display path setting (Admins; `display_path_changed`, sent
-  with the display info). Slot changes take effect at once (TVs have no menu plan); a newly assigned
+  with the display info), launcher mode (Admins; `launcher_mode_changed`, sent with the display info). Slot changes take effect at once (TVs have no menu plan); a newly assigned
   slot is served at its live version, and its pending version reaches the TV only at the slot's
   release. Op-reference tests **with events**, including events sent when a slot's or placeholder set's
   pending version is released.
@@ -494,23 +528,30 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - **T9.2** Keys, certificate request, key manager, trust manager. Built from P1.2, now with JVM tests
   against the CA tool's test certificates and emulator tests.
 - **T9.3** Registration screens: code, Android ID, Register button, "Registration rejected".
-- **T9.4** Main connection: SSE, backoff and jitter, time endpoint, re-check, conditional downloads into
+- **T9.4** Main connection: SSE, backoff and jitter, the network-back reconnect (SPEC §10.5), time endpoint, re-check, conditional downloads into
   temporary files with hash checks, DataStore state, wiping.
 - **T9.5** Display: rotation, fitting, the overlay, the text fallback, decision order (SPEC §11.6),
   per-TV language (en/ru/ky). Prepared pictures through the video layer (SPEC §11.7), built from P5:
   drawing at the display size, encoding in the background while the current picture stays up, the
   flash-free switch on the same decoder, persisted results shown at once on every start, preparing again
   on a rotation change, padding for sizes the encoder refuses, the normal-view fallback (also for a single
-  picture that fails to prepare), the Admin's display path setting, and the display path in the reports.
-- **T9.6** Foreground service, boot start, screen on/off, the 15-minute return, reports. Built from P2.
+  picture that fails to prepare), no preparing at all where the interface already runs at the display
+  size, the Admin's display path setting, and the display path with its reason in the reports.
+- **T9.6** Foreground service, boot start, screen on/off, the 15-minute return, reports. Launcher mode
+  (SPEC §11.3): the home entry point switched by the display info, the home app report, and choosing
+  the app as home per O16. The staff screen (SPEC §11.7): long press of OK, Back or 30 s closes it;
+  Install update, Set as home app, the read-only status, TV settings; the "Setup unfinished" note.
+  Nothing blocks the main thread while the menu comes up. Built from P2.
 - **T9.7** Renewal and expiry by server time; revocation; "unknown".
 - **T9.8** Manual checklist (SPEC §14.7) on every TV model.
 
 **Acceptance**
 - The JVM and emulator tests pass in CI.
 - The manual checklist passes on every model.
-- A TV runs for a week against a staging server without intervention, through the network's nightly
-  maintenance.
+- Every TV model runs for a week **in a store**, all at the same time, against a staging server over
+  the production path (the public TV port or the company VPN, decided by then: SPEC O15), without
+  intervention, through the nightly maintenance: connected at least 99 % of the time, every reconnect
+  explained, back within minutes after every nightly reboot (the criteria of the dropped P4).
 - Network drops at any moment (during a download, a picture's preparation, a renewal, an APK download)
   leave the last good picture on screen, and the TV recovers by itself when the network returns.
 - After an app restart, the prepared picture is on screen at once, without encoding again.
@@ -521,7 +562,8 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - **T10.3** GUI App updates page (versions, TV counts).
 - **T10.4** TV: APK download with jitter and hash check (a dropped download is retried, never installed
   half-done), automatic silent installation as soon as it is verified, restart after the update; the
-  "Update available" note and OK only where Android insists on a confirmation. Right after
+  "Update available" note and OK only where Android insists on a confirmation, and the staff screen's
+  Install update after a dismissed dialog. Right after
   registration (SPEC §11.12): the available update downloaded and installed at once, or else a one-time
   reinstall; Android's dialog opens by itself.
 - **T10.6** App update plans (SPEC §11.12, §6.8):
@@ -544,7 +586,9 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 ### M11 — Dashboard
 - **T11.1** Summary cards and the offline list.
 - **T11.2** Every Needs attention rule (SPEC §12.3) as a tested query, including certificate, CA and
-  Entra-credential expiry, and active TVs reporting normal view while set to automatic.
+  Entra-credential expiry, and active TVs reporting normal view because something failed while set to
+  automatic (not because the interface already runs at the display size), and active TVs in launcher
+  mode that aren't the home app.
 - **T11.3** Recent activity; refresh every 30 s; franchise filter.
 
 **Acceptance**
@@ -553,7 +597,9 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 ### M12 — Production deployment
 - **T12.1** Caddy image with the GUI; Caddyfile (TLS-ALPN, HSTS, CSP, `/api` proxy); the Caddy data mount.
 - **T12.2** Release workflow: tag → images in GHCR → production `docker-compose.yml` with `.env`.
-- **T12.3** Setup guide (SPEC §13.5) and the offline CA ceremony with `cmd/ca`.
+- **T12.3** Setup guide (SPEC §13.5) and the offline CA ceremony with `cmd/ca`; with the VPN variant
+  if SPEC O15 chooses it (the TV port on the VPN interface only, start order or `DOCKER-USER` rule,
+  MSS clamping).
 - **T12.4** Backups per O12 (needs your decision); a restore test.
 - **T12.5** Staging installation; load test with 300 `tvsim` TVs against it, also with connections
   dropped at random and with all TVs losing the network at once and returning (as after the nightly
@@ -601,7 +647,7 @@ P1.1 was done first (2026-12-04); P0 then runs with P1.2.
 |---|---|---|---|
 | Q1 | Entra ID P1 or P2? | **P1** | R6 resolved; SPEC §4.1 |
 | Q2 | TV models? | **Chinese off-brand TVs; a sample is available** | P0 added; R1 and R4 more likely; R11 added; SPEC §1.3 |
-| Q3 | Staging host and a store for the field test? | **No** | P4 deferred; P3 runs locally; R5 handled by asking the stores' network contacts meanwhile |
+| Q3 | Staging host and a store for the field test? | **No** | P4 deferred; P3 runs locally. Changed 2026-12-06: the store networks are your own, R5 resolved, P4 dropped (M9's week-long run moves into a store) |
 | Q4 | Russian and Kyrgyz texts? | **Claude drafts, a native speaker reviews** | SPEC §11.13 |
 | Q5 | Slim `CLAUDE.md`? | **Yes** | Done: `CLAUDE.md` is a working guide; SPEC is the only full record |
 | Q7 | Defaults in §1.3? | **Yes** | Recorded in SPEC §1.3, §5.1, §9.2, §12.1 |

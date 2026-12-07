@@ -38,8 +38,16 @@ curl -k -X POST "https://localhost:8443/poc/command?tv=all&do=report"      # run
 `tv=` is an Android ID (or its first 4 or more characters), a TV code, or `all`; `wait=` (default `60s`)
 is how long to wait for results. Actions: `diagnostics`, `register`, `register-2min`, `state`, `time`,
 `delete-key`, `stream-on`, `stream-off`, `stream` (its statistics), `report` (the answer names the saved
-file), `update`, `clear-log`; any other name answers with this list. The Resolution test and the two
-settings screens stay on the remote control in someone's hand.
+file), `update`, `clear-log`; P2's `status`, `menu`, `home`, `open-app`, `timer-off`, `timer-1min`,
+`timer-15min`, `encoder-sizes`, `crash`, and launcher mode's `launcher-on`, `launcher-off`, `launcher`
+(its state and the default home app), `tv-launcher` (opens the TV's own launcher); any other name answers
+with this list. The Resolution test and the settings screens (overlay, install, home app, developer
+options) stay on the remote control in someone's hand.
+
+**Launcher mode** (P2, SPEC §11.3): `launcher-on` switches the app's home entry point on; someone then
+chooses the app in the TV's home app settings (**Home settings** button on the test screen), or with adb:
+`adb shell cmd package set-home-activity onlinemenu.poc.p1/onlinemenu.poc.p1.HomeAlias`. `launcher-off`
+gives the TV's own launcher back at once; switching on again needs the choice again.
 
 **Updates itself** (no button, no polling): whenever the control stream opens, and whenever the server
 announces a new build on it (the server notices one within 10 s), the app asks `/poc/apk/version`. If

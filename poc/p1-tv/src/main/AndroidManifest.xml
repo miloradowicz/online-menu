@@ -4,19 +4,29 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- For the network log (NetWatch). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Declared so the two permission screens list the app (checked by the diagnostics). -->
+    <!-- Bringing the menu to the front from the background (SPEC §11.2); the diagnostics check the screen. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Lets Android 12+ install the app's own updates without a confirmation (SPEC §11.12). -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- PoC P2: the runtime model (SPEC §11.1, §11.3). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- The restart after a crash, a few seconds later. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
     <!-- Runs on Android TV and on plain Android boxes. -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
-    <!-- Package visibility (Android 11+), for the diagnostics. -->
+    <!-- Package visibility (Android 11+), for the diagnostics and P2's "open another app". -->
     <queries>
         <package android:name="com.google.android.gms" />
+        <package android:name="com.google.android.youtube.tv" />
+        <package android:name="com.google.android.youtube.googletv" />
+        <package android:name="com.google.android.youtube" />
         <intent>
             <action android:name="android.settings.action.MANAGE_OVERLAY_PERMISSION" />
         </intent>
@@ -30,31 +40,75 @@
         <intent>
             <action android:name="android.settings.MANAGE_UNKNOWN_APP_SOURCES" />
             <data android:scheme="package" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.HOME_SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.ACCESSIBILITY_SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
         </intent>
     </queries>
 
     <application
+        android:name=".App"
         android:allowBackup="false"
         android:banner="@drawable/banner"
         android:icon="@drawable/banner"
-        android:label="Online Menu P1"
+        android:label="Online Menu PoC"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        <!-- singleTask: bringing the menu to the front reuses the running screen. -->
         <activity
             android:name=".MainActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|density|uiMode"
-            android:exported="true">
+            android:exported="true"
+            android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- PoC P2, launcher mode (optional per TV, 2026-12-07): the firmware force-stops the app in standby,
+             and only a home app is brought up after the wake. Ships switched off, so installing the app
+             doesn't make Android ask which home app to use; the app switches it on when told to. -->
+        <activity-alias
+            android:name=".HomeAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
         <!-- PoC P5: the full-resolution test. -->
         <activity
             android:name=".ResolutionActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|density|uiMode"
             android:exported="false"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+        <!-- PoC P2: the connection and the menu's return, in a foreground service of type "special use" (SPEC §11.1). -->
+        <service
+            android:name=".MenuService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps a digital menu board connected to its server and brings the menu back to the screen" />
+        </service>
+        <receiver android:name=".BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".RestartReceiver" android:exported="false" />
         <!-- Self-update (SPEC §11.12): install progress, and the restart after an update. -->
         <receiver android:name=".Update$StatusReceiver" android:exported="false" />
         <receiver android:name=".Update$ReplacedReceiver" android:exported="false">

@@ -31,8 +31,8 @@ object VideoFrame {
     /** The encoder's name, so it can go into the picture's title before encoding. */
     fun encoderName(): String = MediaCodec.createEncoderByType(MIME).run { val n = name; release(); n }
 
-    /** Encodes [bitmap] as [FRAMES] identical frames. Blocks; run off the main thread. */
-    fun encode(bitmap: Bitmap): Encoded {
+    /** Encodes [bitmap] as [frames] identical frames. Blocks; run off the main thread. */
+    fun encode(bitmap: Bitmap, frames: Int = FRAMES): Encoded {
         val w = bitmap.width
         val h = bitmap.height
         val t0 = SystemClock.elapsedRealtime()
@@ -45,7 +45,7 @@ object VideoFrame {
                 // One frame per second: the whole 40 Mbit/s budget goes to each frame. The first frame is a
                 // key frame; the following ones refine it.
                 setInteger(MediaFormat.KEY_FRAME_RATE, 1)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, FRAMES)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, frames)
                 setInteger(MediaFormat.KEY_BIT_RATE, 40_000_000)
                 // Cap the quantiser (Android 12+; encoders may ignore it): low = close to lossless.
                 if (Build.VERSION.SDK_INT >= 31) setInteger(MediaFormat.KEY_VIDEO_QP_MAX, 12)
@@ -68,7 +68,7 @@ object VideoFrame {
                 if (!inputDone) {
                     val i = codec.dequeueInputBuffer(TIMEOUT_US)
                     if (i >= 0) {
-                        if (fed < FRAMES) {
+                        if (fed < frames) {
                             val image = codec.getInputImage(i) ?: error("encoder gave no input image")
                             fillImage(image, w, h, y, u, v)
                             codec.queueInputBuffer(i, 0, w * h * 3 / 2, fed * FRAME_US, 0)
@@ -101,6 +101,86 @@ object VideoFrame {
         } finally {
             runCatching { codec.stop() }
             codec.release()
+        }
+    }
+
+    /**
+     * P2: which picture sizes the TV's encoder and decoder take (SPEC §11.7): 1366 × 768 isn't a multiple
+     * of 16, portrait sizes are rotated, 4K only asked (too slow to encode for a quick test). Each size is
+     * encoded as one frame and decoded without a surface. Blocks for up to a minute.
+     */
+    fun sizeTest(context: android.content.Context): String {
+        val lines = mutableListOf<String>()
+        val enc = MediaCodec.createEncoderByType(MIME)
+        val encCaps = enc.codecInfo.getCapabilitiesForType(MIME).videoCapabilities!!
+        lines += "Encoder ${enc.name}: alignment ${encCaps.widthAlignment} × ${encCaps.heightAlignment}, widths ${encCaps.supportedWidths}, heights ${encCaps.supportedHeights}"
+        enc.release()
+        val dec = MediaCodec.createDecoderByType(MIME)
+        val decCaps = dec.codecInfo.getCapabilitiesForType(MIME).videoCapabilities!!
+        lines += "Decoder ${dec.name}: alignment ${decCaps.widthAlignment} × ${decCaps.heightAlignment}, widths ${decCaps.supportedWidths}, heights ${decCaps.supportedHeights}"
+        dec.release()
+        for ((w, h) in listOf(1920 to 1080, 1366 to 768, 1280 to 720, 1080 to 1920, 768 to 1366, 3840 to 2160)) {
+            val asked = "encoder ${if (encCaps.isSizeSupported(w, h)) "takes it" else "REFUSES it"}, decoder ${if (decCaps.isSizeSupported(w, h)) "takes it" else "REFUSES it"}"
+            if (w * h > 1920 * 1088) {
+                lines += "$w × $h: $asked (only asked)"
+                continue
+            }
+            lines += "$w × $h: $asked; " + try {
+                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                drawPattern(android.graphics.Canvas(bmp), w, h, "Size test $w × $h")
+                val e = encode(bmp, frames = 1)
+                bmp.recycle()
+                "encoded: ${e.info}; ${decodedSize(e)}"
+            } catch (t: Throwable) {
+                "FAILED: ${describe(t)}"
+            }
+        }
+        AppLog.write(context, "Encoder sizes:\n" + lines.joinToString("\n"))
+        return lines.joinToString("\n")
+    }
+
+    /** Decodes [e] without a surface: the size the decoder puts out, and the part it says to show. */
+    private fun decodedSize(e: Encoded): String {
+        val c = MediaCodec.createDecoderByType(MIME)
+        try {
+            c.configure(MediaFormat.createVideoFormat(MIME, e.width, e.height), null, null, 0)
+            c.start()
+            val info = MediaCodec.BufferInfo()
+            var next = 0
+            var size = "no output format"
+            var frames = 0
+            val deadline = SystemClock.elapsedRealtime() + 10_000
+            while (SystemClock.elapsedRealtime() < deadline) {
+                if (next <= e.samples.size) {
+                    val i = c.dequeueInputBuffer(TIMEOUT_US)
+                    if (i >= 0) {
+                        if (next < e.samples.size) {
+                            val s = e.samples[next]
+                            c.getInputBuffer(i)!!.apply { clear(); put(s.data) }
+                            c.queueInputBuffer(i, 0, s.data.size, s.timeUs, s.flags)
+                        } else {
+                            c.queueInputBuffer(i, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        }
+                        next++
+                    }
+                }
+                val o = c.dequeueOutputBuffer(info, TIMEOUT_US)
+                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val f = c.outputFormat
+                    size = "${f.getInteger(MediaFormat.KEY_WIDTH)} × ${f.getInteger(MediaFormat.KEY_HEIGHT)}"
+                    if (f.containsKey("crop-right")) {
+                        size += ", shown ${f.getInteger("crop-right") - f.getInteger("crop-left") + 1} × ${f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1}"
+                    }
+                } else if (o >= 0) {
+                    if (info.size > 0) frames++
+                    c.releaseOutputBuffer(o, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+                }
+            }
+            return "decoded by ${c.name}: $frames frame(s), $size"
+        } finally {
+            runCatching { c.stop() }
+            c.release()
         }
     }
 
