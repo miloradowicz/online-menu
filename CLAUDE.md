@@ -1,4 +1,4 @@
-# Online Menu — working guide
+# Online TV Menu — working guide
 
 Digital menu boards: about 300 Chinese off-brand Android TVs, each showing one static menu picture
 full-screen; a Go server with PostgreSQL; a React admin GUI behind Caddy.
@@ -9,7 +9,7 @@ full-screen; a Go server with PostgreSQL; a React admin GUI behind Caddy.
 - **`IMPLEMENTATION_PLAN.md`**: proofs of concept, milestones, tasks, acceptance criteria.
 - Planned layout (folders are created when the first task needs them): `api/` (OpenAPI), `server/`
   (Go; `cmd/ca`, `cmd/tvsim`), `web/` (React), `tv/` (Android), `deploy/`, `poc/` (proofs of concept,
-  not production code).
+  not production code), `.github/workflows/` (CI and deployment).
 
 ## Working rules
 - **Code only for tasks the user has approved**, one task or PoC at a time; don't build ahead.
@@ -20,7 +20,9 @@ full-screen; a Go server with PostgreSQL; a React admin GUI behind Caddy.
 - **Warn about every spec or guide change**: whenever `docs/SPEC.md` or this file changes, the reply
   that changes it says so in a warning in CAPITALS and in red (a `diff` code block whose lines start
   with `-`), naming the sections changed.
-- **Commit only when the user asks.**
+- **Commit only when the user asks.** Commits go to `dev`; `release` changes only through a pull request
+  from `dev` (a ruleset enforces it), which deploys to staging, and its merge to production (§14.1).
+  The repository is **public**: nothing secret or personal goes into it.
 - **Ask** about genuinely ambiguous requirements; don't invent answers.
 - **Small, separately testable increments**; no abstraction or folder before a task needs it.
 - **Testing**: one concept (PoC or task) at a time, never two in parallel. A check that has to run on

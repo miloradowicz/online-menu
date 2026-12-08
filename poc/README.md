@@ -21,5 +21,5 @@ the answer.
 | Folder | PoC | Question |
 |---|---|---|
 | `p1-mtls/` | P1.1 — **passed** 2026-12-04 | Go side of mutual TLS: optional client certificate, two TV intermediates, record check, SSE heartbeats |
-| `p1-tv/` | P1.2/P1.3 and P0 — run on the sample TV; all passes except the 24 h run (in progress) | Android side: Keystore key, certificate request, client certificate, custom server check, SSE; P0's diagnostics, crash and exit-reason log, self-update from the PoC server |
+| `p1-tv/` | P1.2/P1.3 and P0 — **passed** 2026-12-08 (24 h run on the sample); also the P2 and P5 app, **passed** on both models | Android side: Keystore key, certificate request, client certificate, custom server check, SSE; P0's diagnostics, crash and exit-reason log, self-update from the PoC server |
 | `p3-entra/` | P3 — **passed** 2026-12-08 | Entra sign-in with PKCE, the `roles` claim from two groups, roles after a group change, a rejected refresh told apart from a network failure |

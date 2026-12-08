@@ -1,4 +1,4 @@
-# Online Menu — Project Specification
+# Online TV Menu — Project Specification
 
 | | |
 |---|---|
@@ -60,7 +60,8 @@ one PostgreSQL instance are ample; no clustering is planned (derived).
 2026-12-04, a second model since 2026-12-05).
 
 **Starting point** (agreed 2026-12-04): the system starts empty; there is no data to import. The product
-name is **"Online Menu"** (GUI app name and the TV app's label); the TV app gets a simple placeholder icon.
+name is **"Online TV Menu"** (GUI app name and the TV app's label; renamed from "Online Menu" on 2026-12-08,
+with the repository and the host folders); the TV app gets a simple placeholder icon.
 
 ### 1.4 Principles
 - **The server is the source of truth.** The TV caches what it needs to keep working offline and
@@ -210,10 +211,10 @@ Android TV ── TLS :8443, tv.example.com (private CA, client certificates) �
 ### 3.6 Storage (bind mounts)
 | Host path | Contents |
 |---|---|
-| `/srv/online-menu/images` | Slot and placeholder image files; **thumbnails** and **uploaded APKs** in their own subfolders. Covered by the same backup. |
-| `/srv/online-menu/pgdata` | PostgreSQL data |
-| `/srv/online-menu/secrets` | TV intermediate CA key and certificate; server TLS certificate, chain and key; the key that encrypts stored refresh tokens; the certificate journal. **Readable only by the server** (owned by its non-root user, mode 700; writable, for the journal). |
-| `/srv/online-menu/caddy` | Caddy's data: Let's Encrypt certificates and account. Kept so that recreating the container doesn't request new certificates (Let's Encrypt rate limits). Not backed up: it can be obtained again. |
+| `/srv/online-tv-menu/images` | Slot and placeholder image files; **thumbnails** and **uploaded APKs** in their own subfolders. Covered by the same backup. |
+| `/srv/online-tv-menu/pgdata` | PostgreSQL data |
+| `/srv/online-tv-menu/secrets` | TV intermediate CA key and certificate; server TLS certificate, chain and key; the key that encrypts stored refresh tokens; the certificate journal. **Readable only by the server** (owned by its non-root user, mode 700; writable, for the journal). |
+| `/srv/online-tv-menu/caddy` | Caddy's data: Let's Encrypt certificates and account. Kept so that recreating the container doesn't request new certificates (Let's Encrypt rate limits). Not backed up: it can be obtained again. |
 
 - The **root CA key** and the **server intermediate key** are never on the server. They are kept offline.
 - Image files are **never changed in place** (derived): every upload is a new file, versions reference
@@ -2264,7 +2265,7 @@ Used in the Register dialog and in TV edit.
 1. Create the PKI offline: root CA, server intermediate (server-auth only, pathLen=0), TV intermediate
    (client-auth only, pathLen=0), and the server TLS certificate for the TV hostname.
 2. Put the TV intermediate key and certificate and the server certificate, chain and key into
-   `/srv/online-menu/secrets`; keep the root and server intermediate keys offline.
+   `/srv/online-tv-menu/secrets`; keep the root and server intermediate keys offline.
 3. Create the app signing keystore (once, ~30 years) and back it up offline.
 4. Build the APK with the TV hostname and port and the root CA certificate built in.
 5. Register the GUI app in Entra (single tenant, platform Web, redirect address
@@ -2275,7 +2276,9 @@ Used in the Register dialog and in TV edit.
    configuration.
 6. DNS for both hostnames; publish ports 443 and 8443 only (8443 only on the VPN interface if the TVs
    use the VPN, below); start the three containers.
-7. If the stores reach the internet through one shared address, raise the per-address limits of the
+7. Deployment access (§14.6): a `deploy` user with the deploy script as its forced command; its key and
+   the host's SSH key into the GitHub environment (`staging` or `production`).
+8. If the stores reach the internet through one shared address, raise the per-address limits of the
    registration endpoint and of the time endpoint (§9.2).
 
 **If the TVs use the company VPN** (§3.3; recommended):
@@ -2291,7 +2294,7 @@ Used in the Register dialog and in TV edit.
 - MSS clamping on the tunnels: otherwise large downloads (menu images, APKs) can stall while the small
   heartbeats still pass.
 - If the stores' traffic reaches the server translated to one address, raise the per-address limits
-  (step 7).
+  (step 8).
 
 ---
 
@@ -2300,7 +2303,10 @@ Libraries, tools and conventions for the implementation, agreed on 2026-12-04. I
 are checked at the start of implementation; if one fails, the named fallback is used.
 
 ### 14.1 Repository and tooling
-- **One repository on GitHub** (private), in the existing working copy:
+- **One repository on GitHub, public** (agreed 2026-12-08; private until then), in the existing working
+  copy. Nothing secret is in it or its history: keys, keystores, `.env` files and the secrets folder
+  never are (CI checks it), and deployment details (hostnames, the root CA certificate) live outside it
+  (§14.5):
 
   | Folder | Contents |
   |---|---|
@@ -2315,9 +2321,27 @@ are checked at the start of implementation; if one fails, the named fallback is 
   the GUI's typed client are **generated** from it. The TV app's client is **written by hand** against
   the same definition (SSE, mutual TLS and conditional downloads don't suit generated clients). TV
   endpoint versioning (§10.8) is explicit in the definition.
-- **CI: GitHub Actions** builds and tests all three parts on every push and builds the Docker images.
-- **Images** are pushed to **GitHub's container registry (GHCR)**, private, tagged with the release
-  version. The production host pulls them and never builds.
+- **Branches** (agreed 2026-12-08):
+  - **`dev`**: the default branch; work is committed to it directly.
+  - **`release`**: changes **only through a pull request from `dev`**. A ruleset blocks direct
+    pushes, force-pushes and deletion for everyone; a pull request needs CI to pass and one approval,
+    which the repository's admins may skip when merging their own (GitHub doesn't let an author approve
+    their own pull request; the skip works only for merging, never for a push).
+  - Workflows from outside contributors' pull requests run only after an admin approves them.
+- **CI: GitHub Actions** on GitHub's own runners builds and tests all three parts on every push to `dev`
+  and every pull request to `release`, and builds the Docker images. It also checks the repository's
+  rules: text files stored with LF, nothing committed that `.gitignore` excludes.
+- **Images** are pushed to **GitHub's container registry (GHCR)**, public like the repository (they hold
+  no secrets: the secrets folder is mounted on the host), tagged with the release version. The hosts
+  pull them and never build.
+- **Releases and deployment** (agreed 2026-12-08):
+  - a pull request to `release` (opened or updated) builds images and **deploys them to staging**;
+  - **merging it** gives the release the **next version automatically**, by date (e.g. `2026.12.8-1`,
+    the number counting that day's releases), as a Git tag and image tag, and **deploys it to
+    production**. Production gets the images staging ran, from the same source tree, not a rebuild
+    (impl. §16);
+  - deploys go **over SSH** from GitHub's runner (§14.6); rollback is the same deploy, started by hand
+    with an earlier version.
 - **Dependabot** proposes updates for Go, npm, Gradle and Docker base images.
 - **No signing secrets on GitHub**: the APK keystore and CA keys never go into repository secrets. CI
   builds an **unsigned APK**; release APKs are signed by hand on the trusted machine that holds the
@@ -2414,8 +2438,18 @@ are checked at the start of implementation; if one fails, the named fallback is 
   the container doesn't request new certificates and run into Let's Encrypt's rate limits.
 - **Secrets folder**: owned by the server's non-root user, mode 700, mounted only into `server`; not
   read-only, because the server appends to the certificate journal.
-- **Updating**: a release tag makes CI push version-tagged images to GHCR; on the host, set the version in
-  `.env`, then `docker compose pull` and `docker compose up -d`. Migrations run at server start.
+- **Updating** (agreed 2026-12-08; §14.1 for when): the workflow connects to the host over **SSH** with
+  that environment's key and runs the **deploy script**, which sets the version in `.env`, runs `docker
+  compose pull` and `docker compose up -d`, and waits until the server's health endpoint reports the new
+  version. Migrations run at server start.
+  - On the host the key may run **only the deploy script** (a forced command in `authorized_keys`, no
+    shell, no forwarding), for a separate `deploy` user. The script accepts nothing but a version
+    number.
+  - Each key and the host's own SSH key (pinned, so the runner can't be led to another host) are kept as
+    secrets of a GitHub **environment**: `staging` and `production`. GitHub gives no secrets to pull
+    requests from forks, so only the repository's own pull requests deploy.
+  - The host's SSH port must be reachable from GitHub's runners, whose addresses change: in practice
+    from the internet (key-only sign-in). On-premise behind NAT this needs a port forward.
 - **Host**: Linux with Docker Engine and the Compose plugin; NTP through chrony or systemd-timesyncd
   (§13.3); the firewall allows only 443, 8443 and SSH (8443 only from the VPN if the TVs use it, §13.5).
 - **Backup tool and destination**: open → O12.
@@ -2499,6 +2533,8 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | A placeholder set's first image | Went live per the franchise's menu plan, like every placeholder change | At once while no set of that orientation is live, like a new slot's first image (2026-12-08) |
 | Archived TVs | Frozen, with Replace certificate as the only exception | Switching launcher mode off is a second exception, so the Admins' fallback always works (2026-12-08) |
 | A leaked TV intermediate | Replace it; the TVs re-register | No emergency: replaced with the normal overlap, since its certificates are never on record and it can't pose as the server; distrusting it at once would cut off every TV (2026-12-08) |
+| Repository | Private on GitHub; direct commits to `main`, no branch protection | Public; `dev` for direct commits, `release` only through pull requests, enforced by a ruleset (2026-12-08) |
+| Releases and deployment | A release tag pushed by hand; on the host, set the version and pull by hand | A pull request to `release` deploys to staging; its merge gets the next date-based version automatically and deploys to production; deploys over SSH to a forced deploy script (2026-12-08) |
 | Choosing the app as home app | O16 open: (a) a setup step only, or (b) the app asking whenever its screen is shown; then, earlier on 2026-12-08: never asked by itself | The home app selection opens by itself once, right after registration, when launcher mode is on (after the installation and restart that follow registration); otherwise only through the staff screen's Set as home app (2026-12-08) |
 
 ### 15.2 Rejected alternatives
@@ -2515,6 +2551,9 @@ Don't propose these again without a new reason.
 | Device owner mode | Needs a factory reset and adb per TV. It would have given silent updates, but those turned out possible without it on Android 12+ (P1) |
 | Kiosk lock | Home and the OEM settings must stay reachable |
 | After a leaked TV intermediate: the server telling connected TVs to renew at once, then dropping the old intermediate early | Breaks "the server doesn't announce renewal" (§9.10) and cuts off every TV offline at the cut-off, for no security gain over the normal overlap (§9.1, 2026-12-08) |
+| Deploying through a self-hosted GitHub runner on the hosts | In a public repository, a fork's pull request can change the workflow to run on that runner, which has Docker (root) on the host; one mistaken approval would hand it over (2026-12-08) |
+| Hosts pulling their own updates (a timer watching a channel tag) | Safe and needs no inbound access, but SSH was preferred for the deploy log in GitHub and no delay (2026-12-08) |
+| Staying private with GitHub Pro (for the ruleset) | Going public costs nothing, also gives free CI minutes, and nothing secret is in the repository (2026-12-08) |
 | A leaked server TLS key: accepting the risk (O17 a) | A copy would pass the TVs' checks for up to 2 years; the check on the TV is small (§9.3, 2026-12-08) |
 | A leaked server TLS key: a shorter server certificate lifetime (O17 c) | Only shrinks the window, at the price of a manual ceremony with the offline intermediate every few months (2026-12-08) |
 | Holding or cancelling an app version that waits for its release | A newer upload overtakes it; enough at this scale (§11.12, 2026-12-08) |
@@ -2567,6 +2606,9 @@ Repository layout, tooling, CI, migrations, libraries, thumbnail format, file na
 health checks, translation libraries and where the Entra credential is kept were decided in §14.
 Still open for the implementation stage:
 - Physical database schema.
+- Release mechanics (§14.1, §14.6): how production gets exactly the images staging ran (e.g. tagged by
+  the source tree, which a merge keeps), the deploy script, how long the deploy waits for the health
+  endpoint, and how far back a rollback may go once migrations have run.
 - History: resolving ids (a LEFT JOIN per `entity_type`, or a second lookup query); an optional
   structured `details` field; how current user names are known (e.g. a table of users seen at sign-in).
 - API design (in the OpenAPI files, §14.1): paths, payloads, SSE event names, error codes, versioning

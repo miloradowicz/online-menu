@@ -1,4 +1,4 @@
-# Online Menu
+# Online TV Menu
 
 Digital menu boards: Android TVs in stores show static menu pictures, managed in a web admin GUI.
 A Go server with PostgreSQL pushes changes to the TVs.
@@ -21,6 +21,11 @@ Folders are created when the first task needs them.
 | `tv/` | Android TV app |
 | `deploy/` | Docker Compose, Caddy, backup and setup notes |
 | `poc/` | Proofs of concept, not production code |
+
+## Branches
+- `dev`: development, the default branch.
+- `release`: changed only through pull requests from `dev`. A pull request deploys to staging; its merge
+  is released under the next date-based version and deployed to production (spec §14.1).
 
 ## Status
 Design complete; implementation is starting (see the plan).

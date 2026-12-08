@@ -1,8 +1,8 @@
-# Online Menu — Implementation Plan
+# Online TV Menu — Implementation Plan
 
 | | |
 |---|---|
-| **Status** | Draft for review (2026-12-04), updated with the answers to Q1–Q7 (§6) and with the spec's additions of 2026-12-05 (update plans, video-layer display, unstable networks). PoCs P1.1, P5, P2 and P3 (2026-12-08) done; no milestone implemented yet. 2026-12-06: the store networks are the user's own, P4 dropped (SPEC §3.3). 2026-12-08: SPEC O15 and O17 closed. |
+| **Status** | Draft for review (2026-12-04), updated with the answers to Q1–Q7 (§6) and with the spec's additions of 2026-12-05 (update plans, video-layer display, unstable networks). All PoCs done (P1, P2, P3 on 2026-12-08; P5 on 2026-12-05; P4 dropped); M0 done (2026-12-08); M1 next. 2026-12-06: the store networks are the user's own, P4 dropped (SPEC §3.3). 2026-12-08: SPEC O15 and O17 closed. |
 | **Behaviour** | `docs/SPEC.md` is the only full record; `CLAUDE.md` is the working guide. This plan changes no decision in them. Where it needs one, it asks (§6). |
 | **Technology** | As agreed in SPEC §14. |
 
@@ -46,7 +46,7 @@ Details code needs. Agreed (Q7) and recorded in SPEC §1.3, §5.1, §9.2 and §1
 | Name and description length | Names 1–100 characters, trimmed, no control characters; descriptions up to 2,000 characters |
 | Long lists and history | Paged on the server, 50 per page; history newest first |
 | Browsers | Current Chrome, Edge, Firefox and Safari |
-| Product name | "Online Menu" in the GUI and as the TV app's label; a simple placeholder icon |
+| Product name | "Online TV Menu" in the GUI and as the TV app's label; a simple placeholder icon |
 | Visual design | Mantine's default theme; no mock-ups |
 | Accessibility | Usable by keyboard, labelled controls (Mantine's defaults); no formal standard |
 | Time endpoint | Rate-limited per network address (default 60 per minute, in the server config like the other limits) |
@@ -141,6 +141,11 @@ own rules, and keep an SSE stream open?
   timeout and reconnect.
 - **P1.3 Run** on the sample TV (and later every other model), and on an Android 11 emulator. The server
   runs on the development machine in the same network as the TV.
+
+**Result (2026-12-08): P1 passes.** The 24 h run on the sample: the stream open 99.88 % of 24 h 02 min
+(from 2026-12-07 18:08), through the router's nightly reboot at 04:00 and a second one by hand at 14:35;
+all 13 failures fell in those two reboots, each time back within seconds of the network. Its findings
+are in the spec already (SPEC §1.4, §10.2, §10.5, §13.3, §14.2).
 
 **Status (2026-12-04)**: P1.2 built (poc/p1-tv/, with P0's diagnostics, a crash and exit-reason log,
 and self-update from the PoC server). On the sample, every criterion below passes except the 24 h run.
@@ -357,18 +362,23 @@ is on).
 Each milestone lists its tasks (each separately testable) and its acceptance criteria. "Op-reference
 tests" are the table-driven tests built from SPEC §6.7.
 
-### M0 — Repository setup
+### M0 — Repository setup (done 2026-12-08)
 - **T0.1** `.gitattributes`: LF line endings, binary for images, APKs and keystores. Root `.gitignore`:
   secrets, keys, `.env`, OS and editor files; each part (`server/`, `web/`, `tv/`) adds its own
   `.gitignore` when it is created. A README with the folder layout and a pointer to the spec.
-- **T0.2** Private GitHub repository `miloradowicz/online-menu`; `main` pushed. Direct commits to `main`, no
-  branch protection (Q6). Done.
-- **T0.3** A GitHub Actions workflow skeleton; each part adds its job when it appears.
+- **T0.2** GitHub repository `miloradowicz/online-tv-menu`. Done. Revised 2026-12-08 (Q6): **public**;
+  `main` renamed to **`dev`** (default branch, direct commits); **`release`** only through pull requests
+  (ruleset: no direct push, force-push or deletion; CI must pass; one approval, which admins may skip
+  when merging); workflows from outside contributors need approval (SPEC §14.1). Done 2026-12-08: a
+  direct push to `release` is refused.
+- **T0.3** A GitHub Actions workflow skeleton (`.github/workflows/ci.yml`) on pushes to `dev` and pull
+  requests to `release`: text files stored with LF, nothing committed that `.gitignore` excludes. Each
+  part adds its job when it appears. Done: first run passed 2026-12-08.
 - **T0.4** `poc/README.md` with the PoC rules (§3). Done.
 
 **Acceptance**
-- The repository is on GitHub and CI passes.
-- `git ls-files --eol` shows LF for all text files.
+- The repository is on GitHub and CI passes. **Met** 2026-12-08.
+- `git ls-files --eol` shows LF for all text files. **Met** (checked by CI).
 
 ### M1 — Server foundation
 - **T1.1** `server/` Go module: configuration (file + environment), `slog` JSON, graceful shutdown.
@@ -381,7 +391,7 @@ tests" are the table-driven tests built from SPEC §6.7.
 - **T1.4** `api/admin.yaml` (first: health) with oapi-codegen. CI fails if generated code is out of date.
 - **T1.5** Dockerfile (distroless, non-root); a development `docker-compose.yml` with server and db,
   health checks and log settings.
-- **T1.6** CI: vet, tests with a real Postgres, image build.
+- **T1.6** CI: vet, tests with a real Postgres, image build (a job in `ci.yml`).
 
 **Acceptance**
 - `docker compose up` brings server and db to healthy.
@@ -663,7 +673,11 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 
 ### M12 — Production deployment
 - **T12.1** Caddy image with the GUI; Caddyfile (TLS-ALPN, HSTS, CSP, `/api` proxy); the Caddy data mount.
-- **T12.2** Release workflow: tag → images in GHCR → production `docker-compose.yml` with `.env`.
+- **T12.2** Release workflow (SPEC §14.1, §14.6): a pull request to `release` → images in GHCR → deployed
+  to staging; its merge → the next date-based version as Git tag and image tag → the same images
+  deployed to production. Deploys over SSH to the forced deploy script, waiting for the health
+  endpoint to report the version; a manual run deploys an earlier version (rollback). The production
+  `docker-compose.yml` with `.env`; the GitHub environments `staging` and `production` with their keys.
 - **T12.3** Setup guide (SPEC §13.5) and the offline CA ceremony with `cmd/ca`; with the VPN variant
   if the deployment uses it (SPEC §3.3, §13.5: the TV port on the VPN interface only, start order or
   `DOCKER-USER` rule, MSS clamping, which DNS the TVs ask).
@@ -718,7 +732,7 @@ P1.1 was done first (2026-12-04); P0 then runs with P1.2.
 | Q4 | Russian and Kyrgyz texts? | **Claude drafts, a native speaker reviews** | SPEC §11.13 |
 | Q5 | Slim `CLAUDE.md`? | **Yes** | Done: `CLAUDE.md` is a working guide; SPEC is the only full record |
 | Q7 | Defaults in §1.3? | **Yes** | Recorded in SPEC §1.3, §5.1, §9.2, §12.1 |
-| Q6 | GitHub owner; pull requests or direct commits? | **`miloradowicz/online-menu`, private; direct commits to `main`** (single developer) | T0.2 done; no branch protection; CI runs on every push |
+| Q6 | GitHub owner; pull requests or direct commits? | **`miloradowicz/online-tv-menu`, private; direct commits to `main`** (single developer). **Revised 2026-12-08**: public; `dev` for direct commits, `release` only through pull requests (ruleset); PR → staging, merge → production | T0.2 done; SPEC §14.1 |
 
 ### Open
 | # | Question | Why it matters |
