@@ -1,0 +1,37 @@
+# CI skeleton (IMPLEMENTATION_PLAN.md T0.3). Each part (server/, web/, tv/) adds its own job when it
+# is created (SPEC §14.1).
+name: CI
+
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [release]
+
+permissions:
+  contents: read
+
+jobs:
+  repository:
+    name: Repository rules
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Text files are stored with LF line endings
+        run: |
+          bad=$(git ls-files --eol | grep -E '^i/(crlf|mixed)' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::Files stored with CRLF or mixed line endings (see .gitattributes):"
+            echo "$bad"
+            exit 1
+          fi
+
+      - name: Nothing that .gitignore excludes is committed (keys, keystores, .env, secrets)
+        run: |
+          bad=$(git ls-files --cached --ignored --exclude-standard)
+          if [ -n "$bad" ]; then
+            echo "::error::Committed files that .gitignore excludes:"
+            echo "$bad"
+            exit 1
+          fi

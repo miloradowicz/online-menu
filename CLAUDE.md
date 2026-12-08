@@ -40,7 +40,8 @@ full-screen; a Go server with PostgreSQL; a React admin GUI behind Caddy.
 - **Unstable networks are normal** (hard requirement): everything reconnects by itself, a dropped
   connection loses nothing, and no feature depends on the network being up at a given time (§1.4).
 - **Server time only** on the TV: the server chain is checked by expiry only, never "not before",
-  never against the TV's clock (§9.3, §9.4).
+  never against the TV's clock (§9.3, §9.4). The one other date check compares certificates with each
+  other: no server certificate older than the newest one accepted (§9.3).
 - **Only certificates on record** are accepted; "revoked" and "unknown" are explicit answers (§9.2).
 - **The APK signing key never changes**; offline keys (root CA, server intermediate, signing key) never
   touch the server, GitHub or server backups (§11.15, §3.8).
@@ -74,4 +75,4 @@ Docker Compose with Caddy, GitHub Actions + GHCR. Line endings LF.
 | 14 | Technology choices: repository, server, database, GUI, TV app, deployment, testing |
 | 15 | Decision log: superseded and rejected alternatives (don't re-propose rejected ones without a new reason) |
 | 16 | Deferred to implementation |
-| 17 | Open points (O12: backup tool and destination; O15: TVs over the public port or the company VPN; O17: a leaked server TLS key) |
+| 17 | Open points (O12: backup tool and destination) |

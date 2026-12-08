@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Design complete except the open points in §17 (O12, O15, O17). Implementation planned in `IMPLEMENTATION_PLAN.md`; code only for tasks the user has approved. |
+| **Status** | Design complete except the open point in §17 (O12). Implementation planned in `IMPLEMENTATION_PLAN.md`; code only for tasks the user has approved. |
 | **Date** | 2026-12-08 |
 | **Working guide** | `CLAUDE.md` (auto-loaded): rules, layout and a map of this file. Until 2026-12-04 it was a condensed copy of this spec; this file is now the **only full record**. |
 | **This file** | The complete specification for the implementation stage. It stands in for the design discussion itself, which is no longer available. |
@@ -157,7 +157,7 @@ Libraries, tools, repository, CI and testing: §14.
 ### 3.2 Containers
 | Container | Runs | Published port |
 |---|---|---|
-| `server` | Go server with two listeners: admin API (internal) and TV listener (public, or on the company VPN → O15) | **8443** (TV listener) |
+| `server` | Go server with two listeners: admin API (internal) and TV listener (public, or only on the company VPN: chosen at deployment, §3.3) | **8443** (TV listener) |
 | `frontend` | Caddy: serves the built React app, proxies `/api/...` to the admin listener, obtains the Let's Encrypt certificate | **443** |
 | `db` | PostgreSQL | none |
 
@@ -185,8 +185,13 @@ Android TV ── TLS :8443, tv.example.com (private CA, client certificates) �
   never an IP address.
 - Store networks must allow **outbound** traffic to the TV port.
 - The store networks are the **operator's own** (2026-12-06): the TV port is allowed there and nothing
-  inspects TLS. Only the upstream provider might block the port; then the TVs reach the server through
-  the company's **WireGuard VPN**, with the TV listener only on the server's VPN interface → O15.
+  inspects TLS. Only the upstream provider might block the port.
+- **The route is a deployment choice, not a design one** (agreed 2026-12-08, closing O15): the TVs
+  reach the TV port over the internet, or through the company's **WireGuard VPN** with the TV listener
+  only on the server's VPN interface. The APK holds a hostname, the server certificate is issued for
+  it, and the GUI is unaffected; only DNS (which address the TV hostname resolves to) and the host's
+  network set-up differ (§13.5). Recommended: the VPN (the endpoints that need no certificate are then
+  reachable only from the company's own sites, and the provider can't block the port).
 - The GUI and its API share one origin (Caddy proxies `/api/...`), so there is **no CORS**.
 
 ### 3.4 GUI TLS
@@ -1118,6 +1123,15 @@ TVs authenticate with **client certificates** (mutual TLS). The server runs the 
   "not yet valid" and lock out fresh TVs and TVs that missed the switch. Authenticity comes from the
   signature chain to the built-in root, not from the dates (the same approach as Roughtime or NTS
   clients bootstrapping their clock).
+- **Never an older server certificate** (agreed 2026-12-08, closing O17): the TV remembers the "not
+  before" of the newest server certificate it has accepted (persisted, only ever moves forward,
+  survives data wipes, like the last known server time) and refuses a server certificate whose "not
+  before" is earlier; the same date is accepted. It compares two certificates' dates with each other,
+  never with a clock, so the lag of the last known server time doesn't matter. Before the first
+  contact nothing is remembered. A refused certificate fails the handshake, which the TV treats like
+  a network error (retry with backoff, §10.5). It covers the server certificate, not the
+  intermediate. Why: a copy of a leaked server key stops working on every TV that has reached the real
+  server once since a new server certificate was put in place (§9.14, §13.1).
 - Hostname verification against the built-in TV hostname (derived).
 
 ### 9.4 Server time
@@ -1301,8 +1315,13 @@ A request whose Android ID belongs to an **active or archived** TV.
   customers see.
 - A leaked TV intermediate can neither impersonate the server nor produce an accepted TV certificate;
   it is replaced with the normal overlap (§9.1).
-- A leaked **server TLS key** would let anyone between a store and the server pose as the server until
-  that certificate expires → O17.
+- A leaked **server TLS key** (it lives in the secrets folder and so in the backups) would let anyone
+  between a store and the server pose as the server: show any picture, or answer "revoked" / "unknown"
+  and make TVs wipe themselves. It can't install an app (Android accepts only updates signed with our
+  key). The answer is a **new server certificate at once** (§13.1): every TV that reaches the real
+  server once from then on refuses the old one (§9.3). TVs that don't reach it stay exposed until the
+  old certificate expires (≤ 2 years). Replacing the key alone, or the server intermediate, wouldn't
+  help without that check (agreed 2026-12-08, closing O17).
 - TV private keys live in the **Android Keystore** and can't be exported, so copying the app's files
   (e.g. via adb) doesn't yield a usable key; Android app backup is disabled (§11.1).
 
@@ -1624,6 +1643,7 @@ Bringing a screen to the front needs "Display over other apps"; a foreground ser
 | Cached **placeholder** + its hash | a download completes and is verified | replaced by a new one; the server answers "none"; wipe |
 | **Prepared picture** of each (encoded video, §11.7), with the image hash, rotation and display size it was made for | preparation finishes | the TV has switched to a newer one; its image is cleared; wipe |
 | **Last known server time** | every server response (forward only) | never (derived) |
+| **Newest server certificate date**: the "not before" of the newest server certificate accepted (§9.3) | every accepted connection (forward only) | never |
 | Downloaded APK (derived) | download completes | after installing (derived) |
 
 - All of this survives reboots, and app updates (derived: an update keeps the app's files; prepared
@@ -1762,9 +1782,9 @@ The event-by-event reactions are in §10.6. In addition:
 ### 11.9 Wiping data
 | Situation | Cleared | Kept | Then |
 |---|---|---|---|
-| Certificate expired (by fresh server time) | everything: cached menu image and placeholder with their prepared pictures, display info, assignment state, flags, key pair, certificate | (derived) last known server time | registers automatically like a fresh TV (no Register button) |
+| Certificate expired (by fresh server time) | everything: cached menu image and placeholder with their prepared pictures, display info, assignment state, flags, key pair, certificate | (derived) last known server time; the newest server certificate date (§9.3) | registers automatically like a fresh TV (no Register button) |
 | Answer "unknown" | same as expired | same | same |
-| Revoked (SSE event or "revoked" answer) | everything: cached menu image and placeholder with their prepared pictures, display info, assignment state, archived flag, key pair, certificate | the **revoked flag**; (derived) last known server time | **no reconnect** (the exception to the reconnect rule); shows the Register button |
+| Revoked (SSE event or "revoked" answer) | everything: cached menu image and placeholder with their prepared pictures, display info, assignment state, archived flag, key pair, certificate | the **revoked flag**; (derived) last known server time; the newest server certificate date | **no reconnect** (the exception to the reconnect rule); shows the Register button |
 
 - Every wipe **switches the home entry point off** (agreed 2026-12-08): the display info goes, and with
   it launcher mode (§11.3), so the TV's own launcher is back and a revoked TV doesn't stay the home app
@@ -1896,7 +1916,7 @@ The event-by-event reactions are in §10.6. In addition:
    settings screens (§11.2).
 3. Switch off the brand's own auto power-off, if it has one.
 4. Make sure the TV can reach the TV port (**8443**): outbound through the store network, or through the
-   company VPN (→ O15).
+   company VPN, whichever the deployment uses (§3.3).
 5. Open the app, note the code on the screen, and register the TV in the GUI (code check). If the TV is
    to run in **launcher mode** (§11.3), an Admin switches it on in the Register dialog (§12.8).
 6. Stay at the TV until, right after registration, the app installs the update (or reinstalls itself)
@@ -2202,7 +2222,7 @@ Used in the Register dialog and in TV edit.
 | Item | Lifetime | How it is renewed | Dashboard warning |
 |---|---|---|---|
 | GUI certificate (Let's Encrypt) | short | automatically by Caddy (TLS-ALPN on 443) | — |
-| Server TLS certificate | 2 years | **manually**, signed with the offline server intermediate; dropped into the secrets folder; loaded without a restart | ≤ 60 days before expiry |
+| Server TLS certificate | 2 years | **manually**, signed with the offline server intermediate; dropped into the secrets folder; loaded without a restart. Each new one has a **later "not before"** than the one before (the CA tool refuses otherwise), and there is **no going back** to an older one: TVs that saw the newer one refuse it (§9.3). **If its key may have leaked: a new one at once** (§9.14) | ≤ 60 days before expiry |
 | Server intermediate | ~5 years | offline, signed by the root; no app update needed | ≤ 2.5 years before expiry |
 | TV intermediate | ~5 years | replaced ≥ 180 days before expiry; the server trusts old and new during the overlap | ≤ 1 year before expiry |
 | Root CA | ~20 years | needs an app update (built into the APK) | — |
@@ -2223,6 +2243,9 @@ Used in the Register dialog and in TV edit.
   with the server backups.
 - **After restoring the database**, the server replays the certificate journal at start-up (§3.9).
   TVs whose records are missing get "unknown" and re-register (as pending or re-key requests).
+- **After restoring the secrets folder**, check that its server certificate is the newest one issued.
+  If it is older (the server certificate was replaced after that backup), put the newest one back, or
+  issue a new one: TVs refuse an older server certificate (§9.3).
 
 ### 13.3 Clock
 - The server host's clock must be synced via **NTP** (§9.4).
@@ -2251,9 +2274,24 @@ Used in the Register dialog and in TV edit.
    is checked against it), the client ID, the client credential and its expiry date into the server
    configuration.
 6. DNS for both hostnames; publish ports 443 and 8443 only (8443 only on the VPN interface if the TVs
-   use the VPN → O15); start the three containers.
+   use the VPN, below); start the three containers.
 7. If the stores reach the internet through one shared address, raise the per-address limits of the
    registration endpoint and of the time endpoint (§9.2).
+
+**If the TVs use the company VPN** (§3.3; recommended):
+- The server host joins the VPN as one more network interface. The TV listener is published **only on
+  the VPN interface**; the GUI stays on the public interface (Let's Encrypt unchanged).
+- The TV hostname resolves to the server's VPN address: in the stores' DNS, or through a public DNS
+  record holding the private address (some routers drop such answers as DNS rebinding). Check which DNS
+  servers the TVs actually ask: the P2 TVs list public resolvers (8.8.8.8, 114.114.114.114) next to
+  the router, and those know only public records.
+- Docker publishes a port only on an address that exists: start Docker after WireGuard, or publish the
+  TV port on all interfaces and allow it only on the VPN interface in Docker's `DOCKER-USER` chain
+  (Docker's port publishing bypasses host firewalls such as ufw).
+- MSS clamping on the tunnels: otherwise large downloads (menu images, APKs) can stall while the small
+  heartbeats still pass.
+- If the stores' traffic reaches the server translated to one address, raise the per-address limits
+  (step 7).
 
 ---
 
@@ -2357,7 +2395,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 | Keys | Android Keystore, EC P-256, signing only, no validity dates; the issued certificate is stored with the key |
 | Certificate request | **Bouncy Castle** PKCS#10 builder, signed by the Keystore key |
 | Client certificate | A small key manager that hands OkHttp the Keystore key and certificate |
-| Server check | A **custom trust manager** implementing §9.3: signatures up to the built-in root, exactly three certificates, the server-intermediate role, **expiry only** against the last known server time; normal hostname check |
+| Server check | A **custom trust manager** implementing §9.3: signatures up to the built-in root, exactly three certificates, the server-intermediate role, **expiry only** against the last known server time, no server certificate older than the newest one accepted; normal hostname check |
 | Foreground service | Type "special use" with the required permission and subtype; started on boot. **To verify** that Android 15's limits on starting foreground services from boot don't cover this type |
 | Screen on/off | Screen-on/off broadcasts registered in the service, plus the activity's visibility |
 | App update | Android's **PackageInstaller** sessions marked "no user action required" (silent on Android 12+); where Android insists, OK on the remote opens the system confirmation (§11.12) |
@@ -2379,7 +2417,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 - **Updating**: a release tag makes CI push version-tagged images to GHCR; on the host, set the version in
   `.env`, then `docker compose pull` and `docker compose up -d`. Migrations run at server start.
 - **Host**: Linux with Docker Engine and the Compose plugin; NTP through chrony or systemd-timesyncd
-  (§13.3); the firewall allows only 443, 8443 and SSH (8443 only from the VPN if the TVs use it → O15).
+  (§13.3); the firewall allows only 443, 8443 and SSH (8443 only from the VPN if the TVs use it, §13.5).
 - **Backup tool and destination**: open → O12.
 
 ### 14.7 Testing
@@ -2391,7 +2429,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 | Server | Time | An injectable clock and Go's `testing/synctest`: expiry, renewal from day 90, request expiry, the offline rule, connection-gap causes, heartbeats, and update plan releases (recurring and one-off; catching up after an outage: a one-off plan whose time passed while the server was down fires once at start-up, missed recurring times count as one) run in milliseconds |
 | Server | Sign-in | A small fake OpenID provider; only the issuer address in the configuration differs, no test-only code path |
 | All | TV simulator | **`tvsim`** (Go) speaks the real TV protocol (key, registration, SSE, re-check, conditional downloads, reports). Used for GUI development and demos without TVs, **load tests** (~300 TVs, reconnect after a server restart) and protocol checks (it shares only the API definition with the server) |
-| TV app | Unit (PC) | The state machine (every start-up row of §11.5), backoff and jitter, and the **trust manager** against test certificates from the CA tool (valid, wrong role, four certificates, expired, "not before" in the future = must pass) |
+| TV app | Unit (PC) | The state machine (every start-up row of §11.5), backoff and jitter, and the **trust manager** against test certificates from the CA tool (valid, wrong role, four certificates, expired, "not before" in the future = must pass, older than the newest accepted = must fail, also after a wipe) |
 | TV app | Emulator (CI) | Keystore key generation, certificate request, mutual TLS against a test server; Android TV emulators at API 30 and the latest API |
 | TV app | Real TVs | A **manual checklist per release** on the TV models in use: start on boot, standby and wake, the 15-minute return, update install, permissions, the brand's auto power-off, the display path (video layer at the panel's resolution, preparation time, flash-free switch, the picture shown at once after a restart), whether standby stops the app, launcher mode (the menu back after a wake, the Home key, the home app selection opening by itself after registration), the staff screen (long press of OK, its pending actions after a dismissed dialog, upright with matching arrow keys on a rotated TV, "home app: yes" in the GUI right after Set as home app), reconnecting when the network returns |
 | GUI | Components | **Vitest** with React Testing Library: orientation picker, slot-picker mismatch warning, delete-button rules, message codes |
@@ -2429,6 +2467,8 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | Re-key refresh | Device model and Android version | Device model and resolution |
 | Registration code | Prefix of the certificate fingerprint | Prefix of the public-key fingerprint (no certificate exists yet) |
 | TV's check of the server certificate | Validity dates ("not before" and "not after") against the last known server time | Only "not after"; "not before" ignored, since the lagging time would lock TVs out after a server certificate renewal |
+| A leaked server TLS key | O17 open: a copy would pass the TV's checks until the certificate expires (≤ 2 years) | The TV refuses a server certificate older than the newest it has accepted (compared with each other, never with a clock); after a leak, a new certificate at once (2026-12-08) |
+| How the TVs reach the server | O15 open: the public TV port or the company VPN, to be decided before M9 | Not a design question: the app, the server and the certificates are the same either way, only DNS and the host's network set-up differ; chosen at deployment (§13.5), the VPN recommended (2026-12-08) |
 | "Placeholder changed" on the TV | Drop the cached placeholder, then fetch the new one; later (O9) also TV-side drops on franchise move / orientation change, detected from display info | Keep showing it until the replacement is complete; drop only on the server's signal (unassigned, archived, "none"). The TV deduces nothing from names or rotations |
 | Dashboard: missing placeholder | Franchise has TVs of an orientation without a set | Only while an active TV has no slot or an archived slot and there is no set for its orientation |
 | GUI language | Follows the browser's language; English and Russian | Selectable on the login page and in the top bar, applied immediately, remembered per browser; browser language is the default. Kyrgyz added (GUI and TV app) |
@@ -2475,6 +2515,8 @@ Don't propose these again without a new reason.
 | Device owner mode | Needs a factory reset and adb per TV. It would have given silent updates, but those turned out possible without it on Android 12+ (P1) |
 | Kiosk lock | Home and the OEM settings must stay reachable |
 | After a leaked TV intermediate: the server telling connected TVs to renew at once, then dropping the old intermediate early | Breaks "the server doesn't announce renewal" (§9.10) and cuts off every TV offline at the cut-off, for no security gain over the normal overlap (§9.1, 2026-12-08) |
+| A leaked server TLS key: accepting the risk (O17 a) | A copy would pass the TVs' checks for up to 2 years; the check on the TV is small (§9.3, 2026-12-08) |
+| A leaked server TLS key: a shorter server certificate lifetime (O17 c) | Only shrinks the window, at the price of a manual ceremony with the offline intermediate every few months (2026-12-08) |
 | Holding or cancelling an app version that waits for its release | A newer upload overtakes it; enough at this scale (§11.12, 2026-12-08) |
 | The app asking Android for the home role by itself (O16 option b: whenever its screen is shown, until chosen) | A system dialog would pop up over the menu in front of customers, often when nobody is at the TV to answer it; the staff screen's Set as home app, the "Setup unfinished" note and Needs attention instead. The selection opens by itself only once, right after registration, when someone is at the TV (§11.3, 2026-12-08) |
 | `SERIALIZABLE` isolation with automatic retry, for checks across rows | Simpler to reason about, but conflicts surface as retries under load; explicit row locks instead (§14.3, 2026-12-07) |
@@ -2560,55 +2602,6 @@ them as "→ O*n*".
 - The agreed rules (§13.2) apply regardless: weekly, 8 weekly + 12 monthly copies, encrypted and
   access-restricted, restore tested.
 
-**O15 — How the TVs reach the server: the public TV port or the company VPN** (§3.2, §3.3, §11.14,
-§13.5, §14.6). Opened 2026-12-06; to be decided before M9's week-long run in a store, which uses the
-chosen path.
-- The store networks are the operator's own: the TV port is allowed there and nothing inspects TLS.
-  Only the upstream provider might block the port. The company already runs a **WireGuard** VPN.
-- **VPN variant**: the server host joins the VPN as one more network interface. The **TV listener** is
-  published **only on the VPN interface**; the **GUI** stays on the public interface (Let's Encrypt
-  unchanged). The TV hostname resolves to the server's VPN address: in the stores' DNS, or through a
-  public DNS record holding the private address (some routers drop such answers as DNS rebinding).
-- **Unchanged** either way: the APK (it has the hostname, never an address), the server certificate
-  (issued for the hostname), the GUI, and the Compose file apart from the TV port's address.
-- To configure for the VPN variant (setup guide, §13.5):
-  - Docker publishes a port only on an address that exists: start Docker after WireGuard, or publish
-    the TV port on all interfaces and allow it only on the VPN interface in Docker's `DOCKER-USER`
-    chain (Docker's port publishing bypasses host firewalls such as ufw).
-  - MSS clamping on the tunnels: otherwise large downloads (menu images, APKs) can stall while the
-    small heartbeats still pass.
-  - If the stores' traffic reaches the server translated to one address, raise the per-address limits
-    (§9.2).
-- Recommendation: **the VPN**. The TV endpoints that work without a certificate (registration and
-  time) are then reachable only from the company's own sites, and the provider can't block the port.
-  It needs no change to the app.
-
-**O17 — A leaked server TLS key** (§9.1, §9.3, §9.14, §13.1). Opened 2026-12-08, found in the spec
-review.
-- The server TLS key lives in the secrets folder and so in the server backups (§13.2). The TV checks
-  the server chain by role and expiry only, with no revocation (§9.3). Whoever holds a copy of the key
-  and can get between a store and the server (the store's router, its DNS, the provider) can pose as
-  the server until that certificate expires, **up to 2 years**: show any picture on the TVs it reaches,
-  or answer "revoked" / "unknown" and make them wipe themselves (each then needs someone at the TV).
-  It can't install an app of its own: Android accepts only updates signed with our signing key.
-- Putting a new key on the real server doesn't stop the copy, and neither does replacing the server
-  intermediate (the TV checks its role, not its key). Only a new root, shipped in an app update, would.
-- Options:
-  - **(a)** Accept the risk (§13.4): it takes both a leaked key and a place between store and server,
-    and the VPN variant of O15 narrows the second to the company's own networks.
-  - **(b)** The TV remembers the newest server certificate it has accepted (its "not before",
-    persisted and forward-only like the last known server time, surviving wipes) and refuses older
-    ones. After a leak, a new certificate is issued, and every TV that reaches the real server once
-    refuses the leaked one from then on. Two certificates' dates are compared with each other, not with
-    any clock, so the lagging-time problem of §9.3 doesn't arise. Rule for operations: never go back
-    to an older server certificate (e.g. by restoring an old secrets folder); TVs that saw the newer
-    one would refuse it until a still newer one is issued. It amends "the server chain is checked by
-    expiry only" (§9.3 and the guide's invariants).
-  - **(c)** A shorter server certificate lifetime (e.g. 90 days) to shrink the window; each renewal
-    is a manual ceremony with the offline server intermediate (§13.1).
-- Recommendation: **(b)**: a small check on the TV that closes the window for every TV that reaches
-  the real server once after the replacement, with the VPN (O15) as the main protection.
-
 O1–O11, found while compiling this specification, were all resolved on 2026-12-04 as recommended:
 O1 server chain checked by expiry only (§9.3, §9.4) · O2 re-key request moves to Pending when the old
 record expires (§5.8, §9.7) · O3 rollback entry shows the restored 1080p (§7.6) · O4 slot creation also
@@ -2628,3 +2621,13 @@ itself, once (someone is at the TV then); otherwise it never asks by itself, and
 screen's **Set as home app**, prompted by the "Setup unfinished" note and Needs attention (§11.3,
 §11.14). Option (b), the app asking Android for the home role whenever its screen is shown, was
 rejected (§15.2).
+
+O15 (how the TVs reach the server: the public TV port or the company VPN), opened on 2026-12-06, was
+closed on 2026-12-08 as **not a design question**: the app, the server and the certificates are the
+same either way; only DNS and the host's network set-up differ. The route is chosen at deployment, the
+VPN recommended (§3.3; the VPN set-up in §13.5).
+
+O17 (a leaked server TLS key), opened and resolved on 2026-12-08 as recommended, option (b): the TV
+refuses a server certificate older than the newest it has accepted, and a leak is answered with a new
+server certificate at once (§9.3, §9.14, §13.1, §13.2). Rejected: (a) accepting the risk, and (c) a
+shorter server certificate lifetime with more manual ceremonies.

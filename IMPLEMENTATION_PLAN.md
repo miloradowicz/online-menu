@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft for review (2026-12-04), updated with the answers to Q1–Q7 (§6) and with the spec's additions of 2026-12-05 (update plans, video-layer display, unstable networks). PoCs P1.1, P5, P2 and P3 (2026-12-08) done; no milestone implemented yet. 2026-12-06: the store networks are the user's own, P4 dropped (SPEC O15). |
+| **Status** | Draft for review (2026-12-04), updated with the answers to Q1–Q7 (§6) and with the spec's additions of 2026-12-05 (update plans, video-layer display, unstable networks). PoCs P1.1, P5, P2 and P3 (2026-12-08) done; no milestone implemented yet. 2026-12-06: the store networks are the user's own, P4 dropped (SPEC §3.3). 2026-12-08: SPEC O15 and O17 closed. |
 | **Behaviour** | `docs/SPEC.md` is the only full record; `CLAUDE.md` is the working guide. This plan changes no decision in them. Where it needs one, it asks (§6). |
 | **Technology** | As agreed in SPEC §14. |
 
@@ -79,7 +79,7 @@ Details code needs. Agreed (Q7) and recorded in SPEC §1.3, §5.1, §9.2 and §1
 | R12 | **No adb on the TVs** (apps are sideloaded from a USB drive or the web, 2026-12-04). SPEC §11.14 names adb as the fallback for granting the two permissions; if a TV hides either settings screen, there is no fallback | A TV model can't get the permissions it needs | P0 (inside the P1.2 app) checks both screens; result goes to SPEC |
 | R13 | **The firmware draws apps at 1280 × 720 on a 1920 × 1080 panel** (sample, 2026-12-04): the whole interface is scaled up, so menu text loses detail | Menus hard to read: a core requirement | **Resolved by P5** (2026-12-05): the TV encodes each picture and shows it through the video layer at the panel's resolution (SPEC §11.7). Still checked per model in P2 |
 | R14 | **The video-layer display varies by model** (SPEC §11.7): no usable encoder, sizes refused (1366 wide), slow encoding, a video plane that is scaled too, or picture processing that alters it | Menus below full resolution, or shown wrongly, on some models | P2 per model; the normal-view fallback and the Admins' display path setting (SPEC §11.7) |
-| R5 | Store networks block port 8443, **inspect TLS** (breaks client certificates), or cut idle connections | TVs can't connect, or reconnect constantly | **Resolved** (2026-12-06): the store networks are your own: the port is allowed, nothing inspects TLS. If the upstream provider blocks the port, the company WireGuard VPN carries the TV traffic (SPEC O15). P4 dropped; M9's week-long run in a store tests the real path |
+| R5 | Store networks block port 8443, **inspect TLS** (breaks client certificates), or cut idle connections | TVs can't connect, or reconnect constantly | **Resolved** (2026-12-06): the store networks are your own: the port is allowed, nothing inspects TLS. If the upstream provider blocks the port, the company WireGuard VPN carries the TV traffic (a deployment choice, SPEC §3.3). P4 dropped; M9's week-long run in a store tests the real path |
 | R6 | Assigning Entra groups to app roles needs Entra ID P1 or P2 | — | **Resolved**: the tenant has P1 (Q1). P3 still checks the flow |
 | R7 | The Avast APK libraries are unmaintained (SPEC §14.2, "to verify") | Fall back to `apksigner` with Java in the image | Start of M10 |
 | R8 | "Special use" foreground services can't start from boot on Android 15 (SPEC §14.5, "to verify") | No start on boot | PoC P2 |
@@ -345,7 +345,7 @@ Findings in SPEC §4.3 and §13.5.
 It asked whether real store networks let the TVs' traffic through unchanged, since a blocked port or TLS
 inspection would have forced a redesign. The store networks are your own (port allowed, no TLS
 inspection), so what remains is configuring the path the TVs take: the public TV port or the company
-WireGuard VPN (SPEC O15). Its pass criteria (connected at least 99 % of the time, every reconnect
+WireGuard VPN (a deployment choice, SPEC §3.3). Its pass criteria (connected at least 99 % of the time, every reconnect
 explained, back within minutes after every nightly reboot) moved to M9's week-long run, which now
 takes place in a store over that path (revised there on 2026-12-08 to count only the time a TV's screen
 is on).
@@ -487,7 +487,8 @@ tests" are the table-driven tests built from SPEC §6.7.
 
 ### M6 — PKI and TV registration (server + GUI + tvsim)
 - **T6.1** `server/cmd/ca`: creates the root, both intermediates and the server certificate, plus test
-  certificate sets. Built from P1.1, now with tests.
+  certificate sets. Built from P1.1, now with tests. A new server certificate gets a later "not before"
+  than the last one it issued; the tool refuses otherwise (SPEC §13.1).
 - **T6.2** TV listener TLS: optional client certificate, trusted intermediates (two during a
   replacement), record check → "unknown" / "revoked". Server certificate reload without restart.
 - **T6.3** `api/tv.yaml` (versioned): registration, request stream, time. Written and reviewed before
@@ -566,7 +567,9 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
   cancel older ones; atomic file writes (SPEC §14.5). JVM tests feed inputs in awkward orders (e.g.
   "archived" while a download finishes).
 - **T9.2** Keys, certificate request, key manager, trust manager. Built from P1.2, now with JVM tests
-  against the CA tool's test certificates and emulator tests.
+  against the CA tool's test certificates and emulator tests. The trust manager also refuses a server
+  certificate older than the newest one accepted (persisted, forward only, kept through wipes; SPEC
+  §9.3).
 - **T9.3** Registration screens: code, Android ID, Register button, "Registration rejected".
 - **T9.4** Main connection: SSE, backoff and jitter, the network-back reconnect (SPEC §10.5), time endpoint, re-check, conditional downloads into
   temporary files with hash checks, DataStore state, wiping. The download jitter only while a picture
@@ -598,7 +601,7 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - The JVM and emulator tests pass in CI.
 - The manual checklist passes on every model.
 - Every TV model runs for a week **in a store**, all at the same time, against a staging server over
-  the production path (the public TV port or the company VPN, decided by then: SPEC O15), without
+  the route production will use (the public TV port or the company VPN, SPEC §3.3), without
   intervention, through the nightly maintenance, switched on and off as the store does. Measured by
   the server's connection gaps (SPEC §10.7):
   - connected at least **99 % of the time its screen is on** (screen-on time without a connection at
@@ -662,8 +665,8 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - **T12.1** Caddy image with the GUI; Caddyfile (TLS-ALPN, HSTS, CSP, `/api` proxy); the Caddy data mount.
 - **T12.2** Release workflow: tag → images in GHCR → production `docker-compose.yml` with `.env`.
 - **T12.3** Setup guide (SPEC §13.5) and the offline CA ceremony with `cmd/ca`; with the VPN variant
-  if SPEC O15 chooses it (the TV port on the VPN interface only, start order or `DOCKER-USER` rule,
-  MSS clamping).
+  if the deployment uses it (SPEC §3.3, §13.5: the TV port on the VPN interface only, start order or
+  `DOCKER-USER` rule, MSS clamping, which DNS the TVs ask).
 - **T12.4** Backups per O12 (needs your decision); a restore test.
 - **T12.5** Staging installation; load test with 300 `tvsim` TVs against it, also with connections
   dropped at random and with all TVs losing the network at once and returning (as after the nightly
