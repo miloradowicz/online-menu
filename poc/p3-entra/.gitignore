@@ -1,0 +1,3 @@
+# The app registration's secret (.env is also ignored at the root) and the build
+.env
+*.exe

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft for review (2026-12-04), updated with the answers to Q1–Q7 (§6) and with the spec's additions of 2026-12-05 (update plans, video-layer display, unstable networks). PoCs P1.1 and P5 done; no milestone implemented yet. 2026-12-06: the store networks are the user's own, P4 dropped (SPEC O15). |
+| **Status** | Draft for review (2026-12-04), updated with the answers to Q1–Q7 (§6) and with the spec's additions of 2026-12-05 (update plans, video-layer display, unstable networks). PoCs P1.1, P5, P2 and P3 (2026-12-08) done; no milestone implemented yet. 2026-12-06: the store networks are the user's own, P4 dropped (SPEC O15). |
 | **Behaviour** | `docs/SPEC.md` is the only full record; `CLAUDE.md` is the working guide. This plan changes no decision in them. Where it needs one, it asks (§6). |
 | **Technology** | As agreed in SPEC §14. |
 
@@ -285,6 +285,11 @@ Checked on each model, recorded as a matrix:
 **Pass criteria**: every cell of the matrix passes, or has an agreed workaround or an agreed
 limitation, e.g. "model X goes offline in standby".
 
+**Result (2026-12-08): P2 passes** on both models: every cell below passes or is an agreed limitation
+(the force-stop in standby outside launcher mode, SPEC §11.3; the second model's update confirmations,
+SPEC §11.12). The last two rows were run by hand that afternoon (router reboot, screen staying on);
+finding in SPEC §11.7.
+
 **Status (2026-12-07)**: running on both models (sample `t950s_be311`, "SMART_TV"; second
 `t950s_be30ae`), with the P2 app (poc/p1-tv/, version name `p2`). The PoC server moved to
 10.0.1.12; the TVs reach it through NAT. Findings went into the spec the same day (SPEC §10.5, §11.1–11.3,
@@ -302,9 +307,11 @@ limitation, e.g. "model X goes offline in standby".
 | Network back after the wake | ~10 s; streams 5–6 s later (network-back reconnect) | ~10 s; streams 0–7 s later |
 | Video layer | ✓ 1920 × 1080 (interface 1280 × 720) | normal view: interface already at the display size |
 | Silent updates | ✓ (also right after a USB reinstall) | ✗ confirmation every time (adb install avoids it) |
-| Router reboot with the menu in front | to do (04:00 on 2026-12-09, timer back at 15 min) | to do (same night) |
+| Router reboot with the menu in front (by hand, 14:35, 2026-12-08) | ✓ menu stayed in front throughout; Wi-Fi gone 19 s; stream back 6 s after the network (41 s without a stream). A second blip at 14:36:58 (Wi-Fi gone 2 s): back 10 s later | ✓ same; this time the TV kept the Wi-Fi (0 s without it); stream back 6 s after the network notice (35 s without a stream). The second blip broke the new connection without any network notice on this TV: noticed by the 75 s heartbeat timeout, back 1.4 s later (14:37:50) |
 | Router reboot with another app in front (04:00, 2026-12-08) | ✓ Wi-Fi back after 15 s (plus a 2 s blip); stream 3 s after the network, 04:02:15. The router stopped routing ~04:00 while the Wi-Fi stayed up, so the dead stream was noticed only by the 75 s heartbeat timeout | ✓ the app reconnected 2 s after the network, 04:06:53, but the TV took **5 min 44 s to rejoin the Wi-Fi** (the sample was back on the same Wi-Fi at 04:01:43) |
 | 8 h connected with another app in front | ✓ 14.5 h with the settings in front: 100 % until the reboot, 99.91 % overall, 6 failures all at 04:00 | ✓ same: 100 % until the reboot, 99.42 % overall (the 6-minute Wi-Fi rejoin), 9 failures all at 04:00 |
+| Android ID after uninstall and reinstall (same signing key) | ✓ (checked by the user during an earlier run) | ✓ same ID (2026-12-08, adb); the Keystore key went with the app ("TV key: none"), so it registered again with a new code (HYC3-ISY2); launcher mode was off and Android had no default home app any more, both restored |
+| Screen stays on with the menu in front (no screensaver) | ✓ menu visible 3 h 18 min without a break, the CPU never asleep | ✓ 2 h 39 min, although the firmware's screensaver is set to start after **1 minute**: the menu window's keep-screen-on holds it off (Android's power service lists the wake lock under the app) |
 
 Also found: Android versions reported falsely (16 / 14), the encoder's reported size limits wrong, the
 second model's clock starts at 17 Sep 2025 on every boot, its model name changes between boots, and the
@@ -323,6 +330,16 @@ tenant? Runs locally: Entra accepts `http://localhost` redirect addresses, so no
 - After a group change, the next refresh returns the new roles.
 - Disabling the user makes the refresh fail with an error that is clearly a **rejection**, distinct
   from a network failure.
+
+**Result (2026-12-08): P3 passes** (poc/p3-entra/, built and run while P2 waited for its last night,
+with your agreement: the two don't touch each other). In the company tenant, with a test user:
+- sign-in with PKCE → `roles` `[MenuManager]`;
+- added to the Admins group → the next refresh 1–2 minutes later: `[MenuManager, Admin]`, Admin;
+- removed from both groups → the first refresh: no roles ("session would end"); signing in again works,
+  with no roles → not authorized (Assignment required: No);
+- refresh through a dead network → "can't reach Microsoft", session kept;
+- account disabled → the first refresh: HTTP 400 `invalid_grant`, AADSTS50057 → rejected, session ends.
+Findings in SPEC §4.3 and §13.5.
 
 ### P4 — Store-network field test (R5) — dropped (2026-12-06)
 It asked whether real store networks let the TVs' traffic through unchanged, since a blocked port or TLS

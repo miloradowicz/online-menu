@@ -312,6 +312,13 @@ stored as 00:00 UTC and runs at 00:00 UTC, i.e. 09:00 on a server at UTC+9.
   session ends if the user is in neither group any more. If Microsoft **rejects** the refresh (account
   disabled or deleted, refresh token revoked), the session **ends at once**. If Microsoft simply
   **can't be reached** (outage, network problem), the session is kept and the refresh retried later.
+  A rejection is an OAuth error answer from the token endpoint (`invalid_grant`, with an AADSTS code:
+  50057 for a disabled account); no answer, or a 5xx / 429 answer, counts as can't be reached.
+- **Checked in P3** (2026-12-08, in the company tenant): sign-in with PKCE; the `roles` claim in the ID
+  token from the two groups; a group change shows at the next refresh, within 1–2 minutes of the change;
+  removing the user from both groups leaves no roles; a disabled account's refresh is rejected
+  (`invalid_grant`, AADSTS50057); a user in neither group can still sign in (no roles → Not authorized
+  page), because the app doesn't require assignment (§13.5).
 - Tenant policies (e.g. Conditional Access) may still force earlier re-authentication.
 - After sign-in the user lands on the Dashboard, or on the page they originally requested.
 - Sign-ins, sign-outs and access denials are **not** written to the history log.
@@ -1691,6 +1698,10 @@ if there is no placeholder, the **full-screen text fallback**.
   - (derived) the registration screens, and the staff screen before registration, are drawn without
     rotation, since the TV has no display info yet.
 - The TV uses its persisted display info for all of this, also while offline.
+- **The screen stays on** while any of the app's screens is in front: its window keeps the screen on,
+  so neither the screensaver nor the sleep timer starts. Found in P2 (2026-12-08): the second model's
+  screensaver is set to start after 1 minute, and it stayed off for hours with the menu in front. With
+  another app in front, the TV's own settings apply.
 
 **Display through the video layer** (agreed 2026-12-05, after PoC P5). Many TVs draw apps below the
 panel's resolution (the sample: 1280 × 720 on a 1920 × 1080 panel), but show decoded video on their own
@@ -2233,8 +2244,12 @@ Used in the Register dialog and in TV edit.
    `/srv/online-menu/secrets`; keep the root and server intermediate keys offline.
 3. Create the app signing keystore (once, ~30 years) and back it up offline.
 4. Build the APK with the TV hostname and port and the root CA certificate built in.
-5. Register the GUI app in Entra (single tenant) with the app roles `MenuManager` and `Admin`, assigned
-   to the two groups; put the client credential and its expiry date into the server configuration.
+5. Register the GUI app in Entra (single tenant, platform Web, redirect address
+   `https://<GUI hostname>/<callback path>`) with the app roles `MenuManager` and `Admin`, assigned to
+   the two groups under Enterprise applications, with **Assignment required: No** (a user in neither
+   group must still reach the Not authorized page, §4.1); put the tenant ID (the GUID: the token issuer
+   is checked against it), the client ID, the client credential and its expiry date into the server
+   configuration.
 6. DNS for both hostnames; publish ports 443 and 8443 only (8443 only on the VPN interface if the TVs
    use the VPN → O15); start the three containers.
 7. If the stores reach the internet through one shared address, raise the per-address limits of the
