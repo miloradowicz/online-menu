@@ -57,7 +57,8 @@ Details code needs. Agreed (Q7) and recorded in SPEC §1.3, §5.1, §9.2 and §1
   process. This matches SPEC §1.3; a second instance would need a redesign.
 - **Background jobs**: one in-process scheduler, running every minute: certificate expiry, deletion of
   revoked records, request expiry (7 days), offline marking (5 minutes), and update plan releases
-  (menu and app; all releases due at the same moment in one transaction, SPEC §6.8).
+  (menu and app; all releases due at the same moment in one transaction, SPEC §6.8). Jobs use the same
+  transactions and row locks as users' operations (SPEC §14.2–14.3).
 - **Start-up order**: migrations → certificate-journal replay → overdue plan releases (a one-off plan
   whose time passed while the server was down fires once; missed recurring times count as one) →
   listeners open. TVs then learn the new state through their re-check on reconnect.
@@ -301,14 +302,16 @@ limitation, e.g. "model X goes offline in standby".
 | Network back after the wake | ~10 s; streams 5–6 s later (network-back reconnect) | ~10 s; streams 0–7 s later |
 | Video layer | ✓ 1920 × 1080 (interface 1280 × 720) | normal view: interface already at the display size |
 | Silent updates | ✓ (also right after a USB reinstall) | ✗ confirmation every time (adb install avoids it) |
-| Router reboot with the menu in front | to do | to do |
-| 8 h connected with another app in front | to do (overnight) | to do |
+| Router reboot with the menu in front | to do (04:00 on 2026-12-09, timer back at 15 min) | to do (same night) |
+| Router reboot with another app in front (04:00, 2026-12-08) | ✓ Wi-Fi back after 15 s (plus a 2 s blip); stream 3 s after the network, 04:02:15. The router stopped routing ~04:00 while the Wi-Fi stayed up, so the dead stream was noticed only by the 75 s heartbeat timeout | ✓ the app reconnected 2 s after the network, 04:06:53, but the TV took **5 min 44 s to rejoin the Wi-Fi** (the sample was back on the same Wi-Fi at 04:01:43) |
+| 8 h connected with another app in front | ✓ 14.5 h with the settings in front: 100 % until the reboot, 99.91 % overall, 6 failures all at 04:00 | ✓ same: 100 % until the reboot, 99.42 % overall (the 6-minute Wi-Fi rejoin), 9 failures all at 04:00 |
 
 Also found: Android versions reported falsely (16 / 14), the encoder's reported size limits wrong, the
 second model's clock starts at 17 Sep 2025 on every boot, its model name changes between boots, and the
 PoC app's main thread was blocked at start-up by diagnostics, HTTP client set-up and the log (moved off
 it; a watchdog now logs every block over 0.5 s). adb works on the second model over the network
-(enabled by the user), so R12 doesn't hold for it.
+(enabled by the user), so R12 doesn't hold for it. The PoC server noticed both dead connections of the
+04:00 reboot within 30–40 s through HTTP/2 pings (`PingTimeout` 15 s), not a TCP timeout (2026-12-08).
 
 ### P3 — Entra sign-in with app roles (R6)
 **Question**: does the specified role model (two groups → app roles → `roles` claim) work in your
@@ -327,7 +330,8 @@ inspection would have forced a redesign. The store networks are your own (port a
 inspection), so what remains is configuring the path the TVs take: the public TV port or the company
 WireGuard VPN (SPEC O15). Its pass criteria (connected at least 99 % of the time, every reconnect
 explained, back within minutes after every nightly reboot) moved to M9's week-long run, which now
-takes place in a store over that path.
+takes place in a store over that path (revised there on 2026-12-08 to count only the time a TV's screen
+is on).
 
 ---
 
@@ -396,7 +400,9 @@ tests" are the table-driven tests built from SPEC §6.7.
   delete). Op-reference tests: permission, precondition, history entries.
 - **T3.5** Store operations, including move with rename and un-archive under an archived parent. Rules
   that involve TVs are completed in M7.
-- **T3.6** Optimistic locking: a stale revision gives the "changed by someone else" code.
+- **T3.6** Optimistic locking: a stale revision gives the "changed by someone else" code. Checks across
+  rows lock the rows they depend on in the same transaction (SPEC §14.3); database tests run each such
+  pair of operations concurrently (e.g. delete a slot / assign a TV to it) and expect the rule to hold.
 - **T3.7** History queries: per entity (with the "include children" toggle) and global, with filters and
   name search over snapshots.
 
@@ -442,8 +448,9 @@ tests" are the table-driven tests built from SPEC §6.7.
     least one weekday and one time), entered in the viewer's time zone, stored and executed in UTC; the
     default menu plan (at once or recurring only, never deleted); plans on franchises (required) and
     slots (optional); TVs have none;
-  - live and pending versions of slots and placeholder sets; a plan as an internal event, inheritance
-    worked out when it fires; all releases due at the same moment in one transaction, events after it;
+  - live and pending versions of slots and placeholder sets (a new slot's first image, and the upload
+    that creates a placeholder set while none of that orientation is live, go live at once); a plan as
+    an internal event, inheritance worked out when it fires; all releases due at the same moment in one transaction, events after it;
   - the release job: every minute, catching up at start-up, a one-off plan that fired during an outage
     fires once; one-off plans deleted after running, their users moved to the default plan;
   - Release now and Discard pending; discards by archive and delete, a slot move keeping its pending
@@ -486,13 +493,22 @@ tests" are the table-driven tests built from SPEC §6.7.
 - **T7.1** `api/tv.yaml`: main stream, events, re-check, menu and placeholder downloads, reports,
   renewal, APK. This becomes the contract M9 builds against.
 - **T7.2** SSE hub: connections by TV and fingerprint, heartbeats, events after commit, closing on
-  revocation, re-key and expiry; online/offline and last seen.
+  revocation, re-key and expiry; online/offline and last seen; dead connections found by HTTP/2 pings
+  (SPEC §14.2, as in the PoC). A writer goroutine per connection with a
+  bounded buffer (full → disconnect); a new connection replaces the TV's old one (SPEC §14.2). Tested
+  with the race detector and `tvsim` (a TV that stops reading must not delay others).
 - **T7.3** Re-check; conditional downloads (304, ETag, refused, "none"); reports (display resolution,
-  display path with its reason, home app, permissions, screen state, app version) compared on the server.
+  display path with its reason, home app, permissions, screen state with its durations, app version, an
+  update waiting for confirmation) compared on the server. Connection gaps (SPEC §10.7): each gap's
+  cause (powered off, app restarted, standby, disconnected while on) and the screen-on time without a
+  connection, worked out from the first re-check after it; kept at least a week; `synctest` tests for
+  every cause.
 - **T7.4** TV operations: rename, description, move, rotation (same and other orientation), language,
   assign and unassign, archive, un-archive, revoke, delete (archived and expired), re-key / Replace
   certificate (disabled while connected), display path setting (Admins; `display_path_changed`, sent
-  with the display info), launcher mode (Admins; `launcher_mode_changed`, sent with the display info). Slot changes take effect at once (TVs have no menu plan); a newly assigned
+  with the display info), launcher mode (Admins; `launcher_mode_changed`, sent with the display info;
+  switching it off also on archived TVs), both also set at registration. A move within the franchise
+  keeps the slot unless changed; to another franchise it unassigns it (SPEC §6.5). Slot changes take effect at once (TVs have no menu plan); a newly assigned
   slot is served at its live version, and its pending version reaches the TV only at the slot's
   release. Op-reference tests **with events**, including events sent when a slot's or placeholder set's
   pending version is released.
@@ -501,7 +517,8 @@ tests" are the table-driven tests built from SPEC §6.7.
 - **T7.6** Renewal (pending renewal, replacement after first use, lost replies), the expiry scheduler,
   automatic deletion of revoked records, the time endpoint.
 - **T7.7** `tvsim` completed: SSE, re-check, downloads, reports (including display resolution and display
-  path), renewal. Also runs N TVs at once, and has the mode that drops connections at random (rules for the plan, at the top).
+  path, and the screen state with its durations), renewal; simulated standby, power-off, app restarts
+  and network drops while on, so every gap cause appears. Also runs N TVs at once, and has the mode that drops connections at random (rules for the plan, at the top).
 
 **Acceptance**
 - Every op-reference row passes, history and events included.
@@ -514,7 +531,10 @@ tests" are the table-driven tests built from SPEC §6.7.
 - **T8.1** TV list with filters and inactive states.
 - **T8.2** TV detail: display, serving info, device, permissions, re-key box, history. Display resolution
   and display path (reported); the Admins' display path setting (automatic / normal view). Edit dialog
-  with the store-change and orientation rules; a slot change takes effect at once.
+  with the store-change rule (slot picker always shown, the current slot preselected within the
+  franchise) and the orientation rules; a slot change takes effect at once. The Register dialog's Admin
+  fields: display path setting and launcher mode. An update waiting for confirmation, the last
+  connection gap and the screen-on time without a connection on the detail page.
 - **T8.3** Slot pages completed: TVs tab, fallback warnings.
 - **T8.4** Playwright with `tvsim`: register, assign, change rotation, archive, revoke.
 
@@ -524,12 +544,17 @@ tests" are the table-driven tests built from SPEC §6.7.
 
 ### M9 — TV app
 Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
-- **T9.1** `tv/` project: Compose, the state machine with every row of SPEC §11.5 as JVM tests.
+- **T9.1** `tv/` project: Compose, the state machine with every row of SPEC §11.5 as JVM tests. The
+  state machine runs in one actor coroutine; slow work reports back as messages; newer instructions
+  cancel older ones; atomic file writes (SPEC §14.5). JVM tests feed inputs in awkward orders (e.g.
+  "archived" while a download finishes).
 - **T9.2** Keys, certificate request, key manager, trust manager. Built from P1.2, now with JVM tests
   against the CA tool's test certificates and emulator tests.
 - **T9.3** Registration screens: code, Android ID, Register button, "Registration rejected".
 - **T9.4** Main connection: SSE, backoff and jitter, the network-back reconnect (SPEC §10.5), time endpoint, re-check, conditional downloads into
-  temporary files with hash checks, DataStore state, wiping.
+  temporary files with hash checks, DataStore state, wiping. The download jitter only while a picture
+  is on screen, none after "assignment changed" or "TV un-archived"; the extra re-checks of SPEC §10.7
+  (screen back in front, own display path switch, an update starting to wait, a display change).
 - **T9.5** Display: rotation, fitting, the overlay, the text fallback, decision order (SPEC §11.6),
   per-TV language (en/ru/ky). Prepared pictures through the video layer (SPEC §11.7), built from P5:
   drawing at the display size, encoding in the background while the current picture stays up, the
@@ -537,11 +562,18 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
   on a rotation change, padding for sizes the encoder refuses, the normal-view fallback (also for a single
   picture that fails to prepare), no preparing at all where the interface already runs at the display
   size, the Admin's display path setting, and the display path with its reason in the reports.
-- **T9.6** Foreground service, boot start, screen on/off, the 15-minute return, reports. Launcher mode
-  (SPEC §11.3): the home entry point switched by the display info, the home app report, and choosing
-  the app as home per O16. The staff screen (SPEC §11.7): long press of OK, Back or 30 s closes it;
-  Install update, Set as home app, the read-only status, TV settings; the "Setup unfinished" note.
-  Nothing blocks the main thread while the menu comes up. Built from P2.
+- **T9.6** Foreground service, boot start, screen on/off, the 15-minute return, reports (the screen state
+  also with every re-check, with the time since boot, since the app started and since the last screen
+  change, SPEC §10.7). Launcher mode (SPEC §11.3): the home entry point following the persisted
+  launcher mode at every start and display info change (off without display info, so every wipe
+  switches it off), the home app report; the home app selection opened by itself once right after
+  registration when launcher mode is on (after the installation and restart that follow
+  registration), otherwise never by itself. The staff screen (SPEC §11.7): long press of OK, Back or 30 s
+  closes it; Install update, Set as home app (the home-role dialog where the TV has one, otherwise the
+  home app settings), the read-only status, TV settings; drawn upright for the TV's rotation with the
+  arrow keys following the drawn screen; the "Setup unfinished" note.
+  Nothing blocks the main thread while the menu comes up, nor at any other time (SPEC §11.1, "never
+  sluggish"): a main-thread watchdog like the PoC's logs every stall over 0.5 s in test builds. Built from P2.
 - **T9.7** Renewal and expiry by server time; revocation; "unknown".
 - **T9.8** Manual checklist (SPEC §14.7) on every TV model.
 
@@ -550,8 +582,18 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - The manual checklist passes on every model.
 - Every TV model runs for a week **in a store**, all at the same time, against a staging server over
   the production path (the public TV port or the company VPN, decided by then: SPEC O15), without
-  intervention, through the nightly maintenance: connected at least 99 % of the time, every reconnect
-  explained, back within minutes after every nightly reboot (the criteria of the dropped P4).
+  intervention, through the nightly maintenance, switched on and off as the store does. Measured by
+  the server's connection gaps (SPEC §10.7):
+  - connected at least **99 % of the time its screen is on** (screen-on time without a connection at
+    most 1 % of the screen-on time);
+  - back within **1 minute** of every wake;
+  - back within **10 minutes** of every nightly reboot, for the TVs that are on at the time (P2: the
+    second model needed 6 minutes, all of it rejoining the Wi-Fi);
+  - every gap has a cause, and every "disconnected while on" gap is explained;
+  - if the store switches its TVs off at night, at least one TV of each model is left on for some of
+    the nights, so the nightly reboot is seen.
+  (The criteria of the dropped P4, revised 2026-12-08: the P2 models drop the Wi-Fi in standby, so
+  "99 % of the time" would fail any TV switched off at night.)
 - Network drops at any moment (during a download, a picture's preparation, a renewal, an APK download)
   leave the last good picture on screen, and the TV recovers by itself when the network returns.
 - After an app restart, the prepared picture is on screen at once, without encoding again.
@@ -563,15 +605,19 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - **T10.4** TV: APK download with jitter and hash check (a dropped download is retried, never installed
   half-done), automatic silent installation as soon as it is verified, restart after the update; the
   "Update available" note and OK only where Android insists on a confirmation, and the staff screen's
-  Install update after a dismissed dialog. Right after
+  Install update after a dismissed dialog; the waiting update reported (a re-check as soon as it starts
+  waiting). Right after
   registration (SPEC §11.12): the available update downloaded and installed at once, or else a one-time
-  reinstall; Android's dialog opens by itself.
+  reinstall; Android's dialog opens by itself; with launcher mode on, the home app selection follows
+  after the restart (T9.6).
 - **T10.6** App update plans (SPEC §11.12, §6.8):
   - admin-only plans with the default app plan, required on every TV; set in the Register dialog, TV
     edit, and for several TVs at once from the TV list; an app plan column and filter in the TV list;
   - a version uploaded at time U is released on a plan at its first release time after U; a TV joining
-    a plan later gets the versions already released on it at once; one-off app plans fire once, also
-    after an outage;
+    a plan later gets the versions already released on it at once ("app update available" on every
+    operation that changes a TV's latest released version: plan change, deletion with a replacement,
+    a one-off plan's TVs moved to the default plan, schedule edited to "at once"); one-off app plans
+    fire once, also after an outage;
   - archived TVs receive updates too; their app plan can't be changed while archived;
   - the latest version released per TV, the re-check's "update available: yes / no" (the server
     compares with the reported version), the release job sending "app update available";
@@ -587,8 +633,9 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - **T11.1** Summary cards and the offline list.
 - **T11.2** Every Needs attention rule (SPEC §12.3) as a tested query, including certificate, CA and
   Entra-credential expiry, and active TVs reporting normal view because something failed while set to
-  automatic (not because the interface already runs at the display size), and active TVs in launcher
-  mode that aren't the home app.
+  automatic (not because the interface already runs at the display size), active TVs in launcher
+  mode that aren't the home app, active TVs with an update waiting for confirmation, and active TVs
+  with more than 15 minutes of screen-on time without a connection in the last 24 hours.
 - **T11.3** Recent activity; refresh every 30 s; franchise filter.
 
 **Acceptance**

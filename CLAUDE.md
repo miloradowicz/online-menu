@@ -31,8 +31,8 @@ full-screen; a Go server with PostgreSQL; a React admin GUI behind Caddy.
 ## Invariants that must never be broken
 - **The server decides, the TV follows.** The TV deduces nothing from names or rotations; "changed" =
   download, prepare, then swap; drops only on the server's signal. The TV reports facts about itself
-  (resolution, display path, permissions, screen state, app version) and stores or compares nothing
-  about them; the server compares. Its caches (image files with their hashes, prepared pictures) only
+  (resolution, display path, permissions, screen state with its durations, home app, app version, an
+  update waiting for confirmation) and stores or compares nothing about them; the server compares. Its caches (image files with their hashes, prepared pictures) only
   save work: whether to reuse one is a local decision. So is how it draws under the "automatic" display
   path: video layer or normal view, by its capabilities and by whether its interface already runs at
   the display size; it reports the path and why (§11.7). Exceptions: the TV's own certificate renewal
@@ -74,4 +74,4 @@ Docker Compose with Caddy, GitHub Actions + GHCR. Line endings LF.
 | 14 | Technology choices: repository, server, database, GUI, TV app, deployment, testing |
 | 15 | Decision log: superseded and rejected alternatives (don't re-propose rejected ones without a new reason) |
 | 16 | Deferred to implementation |
-| 17 | Open points (O12: backup tool and destination; O15: TVs over the public port or the company VPN; O16: how a TV in launcher mode gets chosen as the home app) |
+| 17 | Open points (O12: backup tool and destination; O15: TVs over the public port or the company VPN; O17: a leaked server TLS key) |
