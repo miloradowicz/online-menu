@@ -11,3 +11,12 @@ updates:
     directory: /server
     schedule:
       interval: weekly
+  # Base images, pinned by digest: the server's Dockerfile and the development compose.yaml.
+  - package-ecosystem: docker
+    directory: /server
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly

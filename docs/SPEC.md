@@ -2439,7 +2439,8 @@ are checked at the start of implementation; if one fails, the named fallback is 
   |---|---|
   | `docs/` | This specification |
   | `api/` | **OpenAPI** definitions of the admin API and the TV API |
-  | `server/` | Go server, plus the commands `cmd/ca` (offline CA tool, §14.2) and `cmd/tvsim` (TV simulator, §14.7) |
+  | `server/` | Go server, plus the commands `cmd/ca` (offline CA tool, §14.2), `cmd/tvsim` (TV simulator, §14.7) and `cmd/devsecrets` (the development setup's throwaway secrets) |
+  | `compose.yaml` (root) | The **development** setup: server and database on the developer's machine (agreed 2026-12-10); production's Compose file is in `deploy/` |
   | `web/` | React GUI |
   | `tv/` | Android TV app (Gradle project) |
   | `deploy/` | `docker-compose.yml`, Caddyfile, backup script, setup and restore notes |
@@ -2593,6 +2594,21 @@ are checked at the start of implementation; if one fails, the named fallback is 
 
 - All containers: `restart: unless-stopped` and the shared log settings (10 × 50 MB), defined once in the
   Compose file.
+- **Server image** (agreed 2026-12-10, T1.5): built from `server/` with an allow-list `.dockerignore`
+  (no tests, no development command); `golang` build stage, `gcr.io/distroless/static-debian13:nonroot`
+  (uid 65532) to run; base images pinned **by digest**, moved by Dependabot. The health check is in the
+  image (`HEALTHCHECK`, the `healthcheck` subcommand), so every Compose file gets it.
+- **Database password file**: one file, given to both containers as a Compose secret (mounted at
+  `/run/secrets/db_password`): `OTM_DATABASE_PASSWORD_FILE` for the server, `POSTGRES_PASSWORD_FILE`
+  for `db`, which reads it only when it creates its data folder. The file can belong to the server's
+  user with mode 600: the database image reads it as root before dropping to its own user (checked on
+  a Linux engine, 2026-12-10). Where it lies on the host is settled with production's Compose file
+  (T12).
+- **Development setup** (agreed 2026-12-10): `compose.yaml` at the repository root, with `server`
+  (built from source, version `dev`) and `db`; `go -C server run ./cmd/devsecrets` first writes
+  throwaway secrets into `dev/` (ignored by Git): a test TV listener chain valid for a year,
+  `server.json` with `{}`, a random database password. The admin listener is published on
+  `127.0.0.1:8080` only.
 - **Caddy's data** (Let's Encrypt certificates and account) is kept in a bind mount (§3.6), so recreating
   the container doesn't request new certificates and run into Let's Encrypt's rate limits.
 - **Secrets folder**: owned by the server's non-root user, mode 700, mounted only into `server`; not

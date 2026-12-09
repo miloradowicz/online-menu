@@ -1,0 +1,9 @@
+# Allow-list (SPEC §14.1): nothing enters the image build's context but what the build needs.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+# Tests and the development command aren't part of the image.
+**/*_test.go
+cmd/devsecrets/

@@ -1,5 +1,5 @@
-// Package pkitest makes throwaway certificate chains for tests. The real ones come from the offline
-// CA tool (server/cmd/ca).
+// Package pkitest makes throwaway certificate chains for tests and for the development setup
+// (cmd/devsecrets). The real ones come from the offline CA tool (server/cmd/ca).
 package pkitest
 
 import (
@@ -13,9 +13,14 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"testing"
 	"time"
 )
+
+// T is what this package needs of a test: a testing.TB, or a command's stand-in that stops it.
+type T interface {
+	Helper()
+	Fatal(args ...any)
+}
 
 // Cert is a certificate with its key.
 type Cert struct {
@@ -32,17 +37,27 @@ type Chain struct {
 type Options struct {
 	IntermediateUsage     []x509.ExtKeyUsage // default: server authentication only
 	IntermediateNoPathLen bool               // no pathLen=0
+	Validity              time.Duration      // how long the certificates last; default 24 hours
+	ListenerNames         []string           // more host names for the listener, besides localhost
 }
 
-// NewChain makes a root, a server intermediate and a TV listener certificate for localhost and
-// 127.0.0.1.
-func NewChain(t testing.TB, o Options) Chain {
+// NewChain makes a root, a server intermediate and a TV listener certificate for localhost,
+// 127.0.0.1 and o.ListenerNames.
+func NewChain(t T, o Options) Chain {
 	t.Helper()
 	usage := o.IntermediateUsage
 	if usage == nil {
 		usage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
 	}
-	root := issue(t, &x509.Certificate{
+	validity := o.Validity
+	if validity == 0 {
+		validity = 24 * time.Hour
+	}
+	sign := func(template *x509.Certificate, parent *Cert) Cert {
+		t.Helper()
+		return issue(t, template, parent, validity)
+	}
+	root := sign(&x509.Certificate{
 		Subject: pkix.Name{CommonName: "Test root"}, IsCA: true, BasicConstraintsValid: true,
 		KeyUsage: x509.KeyUsageCertSign,
 	}, nil)
@@ -50,21 +65,22 @@ func NewChain(t testing.TB, o Options) Chain {
 	if o.IntermediateNoPathLen {
 		pathLen, pathLenZero = -1, false // no path length limit
 	}
-	intermediate := issue(t, &x509.Certificate{
+	intermediate := sign(&x509.Certificate{
 		Subject: pkix.Name{CommonName: "Test server intermediate"}, IsCA: true, BasicConstraintsValid: true,
 		MaxPathLen: pathLen, MaxPathLenZero: pathLenZero,
 		KeyUsage: x509.KeyUsageCertSign, ExtKeyUsage: usage,
 	}, &root)
-	listener := issue(t, &x509.Certificate{
-		Subject: pkix.Name{CommonName: "localhost"}, DNSNames: []string{"localhost"},
+	listener := sign(&x509.Certificate{
+		Subject: pkix.Name{CommonName: "localhost"}, DNSNames: append([]string{"localhost"}, o.ListenerNames...),
 		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
 		KeyUsage:    x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}, &intermediate)
 	return Chain{Root: root, Intermediate: intermediate, Listener: listener}
 }
 
-// issue makes a certificate from template, signed by parent, or self-signed when parent is nil.
-func issue(t testing.TB, template *x509.Certificate, parent *Cert) Cert {
+// issue makes a certificate from template, valid from an hour ago for validity, signed by parent, or
+// self-signed when parent is nil.
+func issue(t T, template *x509.Certificate, parent *Cert, validity time.Duration) Cert {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -76,7 +92,7 @@ func issue(t testing.TB, template *x509.Certificate, parent *Cert) Cert {
 	}
 	template.SerialNumber = serial
 	template.NotBefore = time.Now().Add(-time.Hour)
-	template.NotAfter = time.Now().Add(24 * time.Hour)
+	template.NotAfter = time.Now().Add(validity)
 	signer, parentCert := key, template
 	if parent != nil {
 		signer = parent.Key
@@ -92,7 +108,7 @@ func issue(t testing.TB, template *x509.Certificate, parent *Cert) Cert {
 }
 
 // Write writes certs, in the given order, into dir/certFile and key into dir/keyFile, as PEM.
-func Write(t testing.TB, dir, certFile, keyFile string, key *ecdsa.PrivateKey, certs ...Cert) {
+func Write(t T, dir, certFile, keyFile string, key *ecdsa.PrivateKey, certs ...Cert) {
 	t.Helper()
 	var certPEM []byte
 	for _, c := range certs {

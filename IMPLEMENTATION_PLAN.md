@@ -415,7 +415,17 @@ tests" are the table-driven tests built from SPEC §6.7.
   with a request ID; a `Server` job in CI with the generated-code check, which T1.6 extends.
 - **T1.5** Dockerfile (distroless, non-root) with an allow-list `.dockerignore`, so nothing the build
   doesn't need (`poc/`, the working documents) enters its context (SPEC §14.1); a development
-  `docker-compose.yml` with server and db, health checks and log settings.
+  `docker-compose.yml` with server and db, health checks and log settings. Done 2026-12-10:
+  `server/Dockerfile` (distroless static-debian13 nonroot, 24 MB, digests pinned, `HEALTHCHECK` in the
+  image), `compose.yaml` at the root, `cmd/devsecrets` for the throwaway secrets in `dev/`, the
+  password file as a Compose secret for both containers (SPEC §14.6); Dependabot for both image pins.
+  Checked by hand: both healthy; `/health` 503 while the database is stopped and 200 again after it
+  restarts, without restarting the server; graceful stop with exit 0; data and password kept across
+  `down`/`up`; no secret in either container's environment; the build context holds only the
+  server's sources. On a native Linux engine (Docker-in-Docker; WSL's Docker Desktop can't mount
+  WSL files): files owned by the developer stop the server ("permission denied", named) until
+  `OTM_DEV_UID` is set; with the secrets owned by 65532 (mode 700/600) and a fresh database, `db`
+  initialises from the password file, enforces it over the network, and the server is healthy.
 - **T1.6** CI: vet, tests with a real Postgres, image build (a job in `ci.yml`).
 
 **Acceptance**

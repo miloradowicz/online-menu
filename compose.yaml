@@ -1,0 +1,68 @@
+# Development setup: the server and its database on this machine (IMPLEMENTATION_PLAN T1.5).
+# Production's Compose file is deploy/'s (SPEC §14.6). First write the throwaway secrets once:
+#
+#   go -C server run ./cmd/devsecrets
+#   docker compose up --build
+#
+# The admin listener is published on 127.0.0.1:8080 only (no Caddy here): curl localhost:8080/health.
+# The TV listener is on 8443, with a test certificate for localhost and "server".
+
+name: online-tv-menu-dev
+
+# Every container's logs: 10 files of 50 MB, as in production (SPEC §3.2).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 50m
+    max-file: "10"
+
+services:
+  db:
+    image: postgres:19@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: otm
+      POSTGRES_DB: otm
+      # Read once, when the database is first created; changing it later is ALTER ROLE plus the file.
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes:
+      # PostgreSQL 18 and later keep their data in a versioned folder below /var/lib/postgresql.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "--username=otm", "--dbname=otm"]
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
+  server:
+    build: server
+    image: online-tv-menu-server:dev
+    restart: unless-stopped
+    logging: *logging
+    # On Linux, run as the owner of dev/ (devsecrets says how); elsewhere the image's own user.
+    user: ${OTM_DEV_UID:-65532}
+    depends_on:
+      db:
+        condition: service_healthy   # the server migrates at start, so the database must answer
+    environment:
+      OTM_VERSION: dev
+      OTM_SECRETS_DIR: /secrets
+      OTM_DATABASE_URL: postgres://otm@db:5432/otm?sslmode=disable   # the internal network only
+      OTM_DATABASE_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes:
+      - ./dev/secrets:/secrets
+    ports:
+      - "127.0.0.1:8080:8080"   # admin listener: this machine only
+      - "8443:8443"             # TV listener
+
+# One file, mounted into both containers (SPEC §14.2).
+secrets:
+  db_password:
+    file: ./dev/db_password
+
+volumes:
+  pgdata:
