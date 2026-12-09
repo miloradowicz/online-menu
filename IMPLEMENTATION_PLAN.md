@@ -388,10 +388,17 @@ tests" are the table-driven tests built from SPEC §6.7.
 
 ### M1 — Server foundation
 - **T1.1** `server/` Go module: configuration (file + environment), `slog` JSON, graceful shutdown.
-  Unit tests for the configuration.
+  Unit tests for the configuration. Done 2026-12-09: environment `OTM_VERSION` and `OTM_SECRETS_DIR`,
+  `server.json` with the three per-address limits as its first settings (SPEC §14.2); stop on SIGTERM
+  checked on Linux.
 - **T1.2** Two listeners: admin (plain HTTP on the internal network) and TV (TLS with a development
   certificate). Health endpoints and the `healthcheck` subcommand. Test: admin routes don't exist on the
-  TV listener and vice versa.
+  TV listener and vice versa. Agreed 2026-12-09: `GET /health` on the admin listener only, outside
+  `/api/` (not reachable through Caddy), answering `{"status", "version"}`; `healthcheck` checks it
+  and a TLS handshake on the TV listener and prints the version (the deploy reads it with
+  `docker compose exec`); addresses `OTM_ADMIN_ADDR` (`:8080`) and `OTM_TV_ADDR` (`:8443`); the TV
+  listener's full-chain file `root.server-ca.tv-listener.crt` and its key (SPEC §3.6), chain checked
+  at load; tests write a throwaway chain. Done 2026-12-09 (tests also with the race detector on Linux).
 - **T1.3** PostgreSQL: pgxpool, goose migrations embedded and applied at start-up, sqlc wired up, and a
   testcontainers helper. A CI check that the migrations present at the last software release are
   unchanged (SPEC §14.2).
@@ -510,6 +517,9 @@ tests" are the table-driven tests built from SPEC §6.7.
   than the last one it issued; the tool refuses otherwise (SPEC §13.1).
 - **T6.2** TV listener TLS: optional client certificate, trusted intermediates (two during a
   replacement), record check → "unknown" / "revoked". Server certificate reload without restart.
+  The dated TV intermediate files (SPEC §3.6, §9.1): every unexpired one trusted, the newest signs,
+  the name's date checked against "not before"; refusing to start when a TV certificate in use was
+  issued by a missing intermediate; the Dashboard's "old pair can be deleted" (with T11).
 - **T6.3** `api/tv.yaml` (versioned): registration, request stream, time. Written and reviewed before
   the handlers.
 - **T6.4** Registration endpoint, request stream (approved / dismissed, immediate outcome on reopen),

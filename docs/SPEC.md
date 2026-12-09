@@ -222,7 +222,18 @@ Android TV ── TLS :8443, tv.example.com (private CA, client certificates) �
 |---|---|
 | `/srv/online-tv-menu/images` | Slot and placeholder image files; **thumbnails** and **uploaded APKs** in their own subfolders. Covered by the same backup. |
 | `/srv/online-tv-menu/pgdata` | PostgreSQL data |
-| `/srv/online-tv-menu/secrets` | TV intermediate CA key and certificate; server TLS certificate, chain and key; the key that encrypts stored refresh tokens; the certificate journal. **Readable only by the server** (owned by its non-root user, mode 700; writable, for the journal). |
+| `/srv/online-tv-menu/secrets` | TV intermediate CA key and certificate; server TLS certificate, chain and key; the key that encrypts stored refresh tokens; the certificate journal; the configuration file (§14.2). **Readable only by the server** (owned by its non-root user, mode 700; writable, for the journal). Certificate files are named by their place in the hierarchy (below). |
+
+**Certificate files in the secrets folder** (agreed 2026-12-09). PEM; each `.crt` holds its **full
+chain** up to the root, in order, and its key sits next to it in the `.key` of the same name. The
+CA tool writes them that way (§14.2); the server checks each chain when it loads it (order, signatures,
+roles, exactly three certificates for the TV listener, the key matching) and refuses to start on a
+wrong file.
+
+| File | Contents |
+|---|---|
+| `root.server-ca.tv-listener.crt` / `.key` | The TV listener's TLS certificate → server intermediate → root. Renewed in place (§9.1) |
+| `root.tv-ca.<YYYY-MM-DD>.crt` / `.key` | A TV intermediate → root, named by its issue date ("not before", checked at load). Two during a replacement (§9.1) |
 | `/srv/online-tv-menu/caddy` | Caddy's data: Let's Encrypt certificates and account. Kept so that recreating the container doesn't request new certificates (Let's Encrypt rate limits). Not backed up: it can be obtained again. |
 
 - The **root CA key** and the **server intermediate key** are never on the server. They are kept offline.
@@ -1105,7 +1116,13 @@ TVs authenticate with **client certificates** (mutual TLS). The server runs the 
   **full chain**: server certificate → server intermediate → root.
 - Both intermediates have **pathLen=0**: they can't create further CAs.
 - **Replacing the TV intermediate**: during the overlap the server **trusts both**; the old one is
-  dropped once the last certificate it issued has expired (≤ 180 days).
+  dropped once the last certificate it issued has expired (≤ 180 days). With the dated file names
+  (§3.6; agreed 2026-12-09) a replacement only adds and deletes files, never renames one: the new pair
+  is added and the server restarted; the server trusts every unexpired TV intermediate in the folder
+  and signs with the **newest** (latest issue date); the old pair is deleted after the overlap. The
+  server **refuses to start** if a TV certificate still in use was issued by an intermediate missing
+  from the folder (deleted too early, it would lock those TVs out), and the Dashboard shows when the old
+  pair can be deleted.
 - **Replacing the server intermediate** needs **no app update**, because the TV checks the
   intermediate's role, not its key (§9.3).
 - **A leaked TV intermediate** needs no emergency (agreed 2026-12-08): it can't impersonate the server
@@ -2360,7 +2377,7 @@ Used in the Register dialog and in TV edit.
 ### 13.5 Setting up a deployment (derived outline)
 1. Create the PKI offline: root CA, server intermediate (server-auth only, pathLen=0), TV intermediate
    (client-auth only, pathLen=0), and the server TLS certificate for the TV hostname.
-2. Put the TV intermediate key and certificate and the server certificate, chain and key into
+2. Put the TV intermediate's and the TV listener's certificate and key files, named as in §3.6, into
    `/srv/online-tv-menu/secrets`; keep the root and server intermediate keys offline.
 3. Create the app signing keystore (once, ~30 years) and back it up offline (production; staging's key
    is kept in GitHub, §14.6).
@@ -2500,7 +2517,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 | API code | **oapi-codegen**: types and a server interface generated from `api/`; a missing handler fails the build |
 | Database access | **pgx** driver (with `pgxpool`) and **sqlc**: SQL written by hand, checked against the schema at build time, typed Go functions generated. No ORM |
 | Migrations | **goose**: numbered SQL files built into the binary, applied automatically at start-up; forward only (a mistake is fixed by a new migration). **A released migration is never edited** (agreed 2026-12-09): goose remembers numbers, not contents, so an edit would silently skip production while every fresh database got it; CI checks that the migrations present at the last software release are unchanged |
-| Configuration | One configuration file in the secrets folder (incl. the Entra client credential, §3.7) plus environment variables from Compose |
+| Configuration | One configuration file in the secrets folder (incl. the Entra client credential, §3.7) plus environment variables from Compose. Agreed 2026-12-09 (T1.1): the file is **JSON** (`server.json`), read strictly with the standard library's `encoding/json/v2` (an unknown, misspelt or repeated name, a wrong type or anything after the object stops the start); **each setting has exactly one source**: the environment holds only what Compose and the deploy set (the version, the folders' paths), everything else is in the file and can't be overridden from the environment, so no secret goes into the container's environment; a missing version stops the start; errors quote no text from the file |
 | Logging | Standard library `log/slog`, JSON to standard output |
 | TLS | Standard library `crypto/tls`. The TV listener **accepts but doesn't require** a client certificate in the handshake; after the handshake, every endpoint except registration and time requires one and checks its fingerprint against the record (§9.2). Expired certificates and certificates not issued by a trusted TV intermediate fail the handshake; during an intermediate replacement both are trusted |
 | Server certificate reload | Through TLS's per-connection certificate hook; the file in the secrets folder is reloaded when it changes, no restart |

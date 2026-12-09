@@ -1,0 +1,6 @@
+# Build and test output of the server module (the root .gitignore covers keys and secrets).
+/server
+/server.exe
+/bin/
+*.test
+*.out
