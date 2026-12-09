@@ -11,18 +11,20 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/miloradowicz/online-tv-menu/server/internal/config"
+	"github.com/miloradowicz/online-tv-menu/server/internal/db/dbtest"
 	"github.com/miloradowicz/online-tv-menu/server/internal/pki"
 	"github.com/miloradowicz/online-tv-menu/server/internal/pki/pkitest"
 )
 
 const version = "2026.12.9-1"
 
-// secrets returns a new secrets folder with a valid configuration file and a TV listener chain.
+// secrets returns a new secrets folder with a configuration file and a TV listener chain.
 func secrets(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -34,24 +36,44 @@ func secrets(t *testing.T) string {
 	return dir
 }
 
-// testEnv returns a getenv for a server with the given secrets folder, on free ports of 127.0.0.1.
-func testEnv(dir string) func(string) string {
+// passwordFile returns the path of a new secret file holding pw.
+func passwordFile(t *testing.T, pw string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "db_password")
+	if err := os.WriteFile(path, []byte(pw+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// testEnv returns a getenv for a server with a new database, a new secrets folder, and listeners on
+// free ports of 127.0.0.1.
+func testEnv(t *testing.T) func(string) string {
+	t.Helper()
+	url, pw := dbtest.New(t)
+	return envFor(secrets(t), url, passwordFile(t, pw))
+}
+
+// envFor returns a getenv for a server with the secrets folder dir, the database at url and its
+// password in pwFile.
+func envFor(dir, url, pwFile string) func(string) string {
 	vars := map[string]string{
 		config.EnvVersion: version, config.EnvSecretsDir: dir,
+		config.EnvDatabaseURL: url, config.EnvDatabasePasswordFile: pwFile,
 		config.EnvAdminAddr: "127.0.0.1:0", config.EnvTVAddr: "127.0.0.1:0",
 	}
 	return func(name string) string { return vars[name] }
 }
 
-// startServer starts a server and serves it until the test ends. It returns the configuration with
-// the listeners' real addresses.
-func startServer(t *testing.T, dir string) config.Config {
+// startServer starts a server with a new database and serves it until the test ends. It returns the
+// configuration, with the listeners' real addresses, and the server.
+func startServer(t *testing.T) (config.Config, *server) {
 	t.Helper()
-	cfg, err := config.Load(testEnv(dir))
+	cfg, err := config.Load(testEnv(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := start(cfg, slog.New(slog.DiscardHandler))
+	s, err := start(t.Context(), cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +93,7 @@ func startServer(t *testing.T, dir string) config.Config {
 			t.Error("the server didn't stop")
 		}
 	})
-	return cfg
+	return cfg, s
 }
 
 // get sends a GET to url and returns the status and the body.
@@ -89,19 +111,23 @@ func get(t *testing.T, client *http.Client, url string) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
-func TestHealthEndpoint(t *testing.T) {
-	cfg := startServer(t, secrets(t))
-
-	status, body := get(t, http.DefaultClient, "http://"+cfg.AdminAddr+"/health")
-	if status != http.StatusOK {
-		t.Fatalf("GET /health = %d, want 200", status)
-	}
+// healthOf returns the status and decoded answer of the health endpoint at addr.
+func healthOf(t *testing.T, addr string) (int, health) {
+	t.Helper()
+	status, body := get(t, http.DefaultClient, "http://"+addr+"/health")
 	var h health
 	if err := json.Unmarshal([]byte(body), &h); err != nil {
 		t.Fatalf("health answer %q isn't JSON: %v", body, err)
 	}
-	if h != (health{Status: "ok", Version: version}) {
-		t.Errorf("health = %+v, want ok with version %q", h, version)
+	return status, h
+}
+
+func TestHealthEndpoint(t *testing.T) {
+	cfg, _ := startServer(t)
+
+	status, h := healthOf(t, cfg.AdminAddr)
+	if status != http.StatusOK || !reflect.DeepEqual(h, health{Status: "ok", Version: version}) {
+		t.Errorf("GET /health = %d %+v, want 200 ok with version %q", status, h, version)
 	}
 
 	resp, err := http.Post("http://"+cfg.AdminAddr+"/health", "application/json", nil)
@@ -114,10 +140,27 @@ func TestHealthEndpoint(t *testing.T) {
 	}
 }
 
+// TestHealthDatabaseDown checks that the health endpoint and the health check report a database that
+// doesn't answer.
+func TestHealthDatabaseDown(t *testing.T) {
+	cfg, s := startServer(t)
+	s.pool.Close() // from now on the database doesn't answer
+
+	status, h := healthOf(t, cfg.AdminAddr)
+	want := health{Status: "unavailable", Version: version, Failing: []string{"database"}}
+	if status != http.StatusServiceUnavailable || !reflect.DeepEqual(h, want) {
+		t.Errorf("GET /health = %d %+v, want 503 %+v", status, h, want)
+	}
+	err := healthcheck(t.Context(), cfg, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "database") {
+		t.Errorf("healthcheck = %v, want an error naming the database", err)
+	}
+}
+
 // TestListenersAreSeparate checks that admin routes don't exist on the TV listener (SPEC §3.5), and
 // that the TV listener speaks TLS only.
 func TestListenersAreSeparate(t *testing.T) {
-	cfg := startServer(t, secrets(t))
+	cfg, _ := startServer(t)
 	tlsClient := &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, // only the routes are checked here
 	}}
@@ -134,7 +177,7 @@ func TestListenersAreSeparate(t *testing.T) {
 }
 
 func TestTVListenerSendsFullChain(t *testing.T) {
-	cfg := startServer(t, secrets(t))
+	cfg, _ := startServer(t)
 	conn, err := tls.Dial("tcp", cfg.TVAddr, &tls.Config{InsecureSkipVerify: true})
 	if err != nil {
 		t.Fatal(err)
@@ -146,8 +189,7 @@ func TestTVListenerSendsFullChain(t *testing.T) {
 }
 
 func TestHealthcheck(t *testing.T) {
-	dir := secrets(t)
-	cfg := startServer(t, dir)
+	cfg, _ := startServer(t)
 	var out bytes.Buffer
 	if err := healthcheck(t.Context(), cfg, &out); err != nil {
 		t.Fatalf("healthcheck: %v", err)
@@ -159,7 +201,7 @@ func TestHealthcheck(t *testing.T) {
 
 func TestHealthcheckFails(t *testing.T) {
 	t.Run("no server", func(t *testing.T) {
-		cfg, err := config.Load(testEnv(secrets(t)))
+		cfg, err := config.Load(envFor(secrets(t), "postgres://otm@127.0.0.1:1/otm", passwordFile(t, "x")))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -170,7 +212,7 @@ func TestHealthcheckFails(t *testing.T) {
 		}
 	})
 	t.Run("another certificate on the TV listener", func(t *testing.T) {
-		cfg := startServer(t, secrets(t))
+		cfg, _ := startServer(t)
 		cfg.SecretsDir = secrets(t) // a new chain the running server doesn't serve
 		err := healthcheck(t.Context(), cfg, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "doesn't serve the certificate") {
@@ -219,15 +261,16 @@ func logLines(t *testing.T, out *bytes.Buffer) []map[string]any {
 
 // TestRun checks the whole run: it starts, keeps running until stopped, then stops cleanly.
 func TestRun(t *testing.T) {
+	getenv := testEnv(t)
 	ctx, stop := context.WithCancel(t.Context())
 	var out bytes.Buffer
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, testEnv(secrets(t)), &out) }()
+	go func() { done <- run(ctx, getenv, &out) }()
 
 	select {
 	case err := <-done:
 		t.Fatalf("run returned before the server was stopped: %v", err)
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(time.Second):
 	}
 	stop()
 	select {
@@ -255,17 +298,21 @@ func TestRun(t *testing.T) {
 
 // TestRunRefuses checks that a server that can't start logs why and returns an error.
 func TestRunRefuses(t *testing.T) {
+	url, pw := dbtest.New(t)
 	noChain := t.TempDir()
 	if err := os.WriteFile(filepath.Join(noChain, config.FileName), []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	const wrongPassword = "wrong-Pa55word"
 	tests := []struct {
 		name   string
 		getenv func(string) string
 		wants  []string
 	}{
 		{"an empty environment", func(string) string { return "" }, []string{config.EnvVersion, config.EnvSecretsDir}},
-		{"no certificate", testEnv(noChain), []string{pki.ListenerCertFile}},
+		{"no certificate", envFor(noChain, url, passwordFile(t, pw)), []string{pki.ListenerCertFile}},
+		{"no database there", envFor(secrets(t), "postgres://otm@127.0.0.1:1/otm", passwordFile(t, pw)), []string{"database"}},
+		{"a wrong database password", envFor(secrets(t), url, passwordFile(t, wrongPassword)), []string{"database"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -282,6 +329,9 @@ func TestRunRefuses(t *testing.T) {
 				if !strings.Contains(msg, want) {
 					t.Errorf("logged error %q doesn't name %q", msg, want)
 				}
+			}
+			if strings.Contains(out.String(), wrongPassword) {
+				t.Errorf("the log quotes the password: %s", out.String())
 			}
 		})
 	}

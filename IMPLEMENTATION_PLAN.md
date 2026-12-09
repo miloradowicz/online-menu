@@ -401,7 +401,11 @@ tests" are the table-driven tests built from SPEC §6.7.
   at load; tests write a throwaway chain. Done 2026-12-09 (tests also with the race detector on Linux).
 - **T1.3** PostgreSQL: pgxpool, goose migrations embedded and applied at start-up, sqlc wired up, and a
   testcontainers helper. A CI check that the migrations present at the last software release are
-  unchanged (SPEC §14.2).
+  unchanged (SPEC §14.2). Done 2026-12-09, except sqlc: it is wired up with the first query (M2), since
+  there is no table yet. PostgreSQL 19; the database URL in `OTM_DATABASE_URL` without the password,
+  the password in a secret file named by `OTM_DATABASE_PASSWORD_FILE` (SPEC §14.2); connect and migrate at start (no migration yet: the schema comes with
+  M2 and M3, reviewed first); `/health` answers 503 `failing: ["database"]` while the database doesn't
+  answer; `dbtest` gives each test its own database in one container per test binary.
 - **T1.4** `api/admin.yaml` (first: health) with oapi-codegen. CI fails if generated code is out of date.
 - **T1.5** Dockerfile (distroless, non-root) with an allow-list `.dockerignore`, so nothing the build
   doesn't need (`poc/`, the working documents) enters its context (SPEC §14.1); a development

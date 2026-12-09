@@ -247,8 +247,8 @@ wrong file.
 ### 3.7 Server configuration (derived)
 The server needs at least:
 - the GUI hostname (for Caddy), and the TV hostname and port (the same values are built into the APK);
-- the Entra tenant ID, application (client) ID and client credential (kept in the configuration file in
-  the secrets folder, §14.2), the credential's **expiry date** (for the Dashboard warning, §12.3), and the app role names
+- the Entra tenant ID, application (client) ID and client credential (kept in a secret file of its
+  own, §14.2), the credential's **expiry date** (for the Dashboard warning, §12.3), and the app role names
   `MenuManager` and `Admin`;
 - the app's **package name** and the **signing-certificate fingerprint** that uploaded APKs must have;
 - the version it reports: from the environment, set by the deploy (§14.6), not from its build;
@@ -2517,7 +2517,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 | API code | **oapi-codegen**: types and a server interface generated from `api/`; a missing handler fails the build |
 | Database access | **pgx** driver (with `pgxpool`) and **sqlc**: SQL written by hand, checked against the schema at build time, typed Go functions generated. No ORM |
 | Migrations | **goose**: numbered SQL files built into the binary, applied automatically at start-up; forward only (a mistake is fixed by a new migration). **A released migration is never edited** (agreed 2026-12-09): goose remembers numbers, not contents, so an edit would silently skip production while every fresh database got it; CI checks that the migrations present at the last software release are unchanged |
-| Configuration | One configuration file in the secrets folder (incl. the Entra client credential, §3.7) plus environment variables from Compose. Agreed 2026-12-09 (T1.1): the file is **JSON** (`server.json`), read strictly with the standard library's `encoding/json/v2` (an unknown, misspelt or repeated name, a wrong type or anything after the object stops the start); **each setting has exactly one source**: the environment holds only what Compose and the deploy set (the version, the folders' paths), everything else is in the file and can't be overridden from the environment, so no secret goes into the container's environment; a missing version stops the start; errors quote no text from the file |
+| Configuration | Three sources (agreed 2026-12-09, T1.1 and T1.3), **each setting from exactly one**: (1) **environment variables** from Compose: only what Compose and the deploy set (the version, the folders' and secret files' paths, the listeners' addresses, the database URL **without** the password; a URL with one is refused); (2) **one JSON file** in the secrets folder, `server.json`, for the deployment's settings that aren't secret, read strictly with the standard library's `encoding/json/v2` (an unknown, misspelt or repeated name, a wrong type or anything after the object stops the start); (3) **one file per secret** (the database password, later the Entra client credential), named in the environment by its path (e.g. `OTM_DATABASE_PASSWORD_FILE`), Docker's own convention: no secret is in the environment (`docker inspect` shows it), and one file can be mounted into every container that needs it (the database password into `db` too). A missing version stops the start; errors quote no text from the files; secrets print and log as `[secret]` |
 | Logging | Standard library `log/slog`, JSON to standard output |
 | TLS | Standard library `crypto/tls`. The TV listener **accepts but doesn't require** a client certificate in the handshake; after the handshake, every endpoint except registration and time requires one and checks its fingerprint against the record (§9.2). Expired certificates and certificates not issued by a trusted TV intermediate fail the handshake; during an intermediate replacement both are trusted |
 | Server certificate reload | Through TLS's per-connection certificate hook; the file in the secrets folder is reloaded when it changes, no restart |
@@ -2538,7 +2538,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 ### 14.3 PostgreSQL
 | Topic | Choice |
 |---|---|
-| Version | Official `postgres` image, newest major release at implementation start, pinned. Minor updates through the image tag; major upgrades as a planned dump and restore |
+| Version | Official `postgres` image, newest major release at implementation start, pinned: **PostgreSQL 19**, image `postgres:19` (Debian-based, not Alpine: its locale support; 2026-12-09). Minor updates through the image tag; major upgrades as a planned dump and restore |
 | Name uniqueness | Every name is **normalised to NFC** on save. A **`name_key`** column holds its **full Unicode case folding**, computed in Go (`golang.org/x/text`). The same function serves uniqueness, name search and history name search |
 | Scope rules | Partial unique indexes: franchises `(name_key)`; stores and slots `(franchise_id, name_key)`; TVs `(store_id, name_key) WHERE state IN ('active', 'archived')`; update plans `(kind, name_key)` |
 | IDs | **UUIDv7**, generated in Go |

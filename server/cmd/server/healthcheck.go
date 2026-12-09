@@ -41,7 +41,7 @@ func healthcheck(ctx context.Context, cfg config.Config, stdout io.Writer) error
 		return fmt.Errorf("admin listener: health answer: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK || h.Status != "ok" {
-		return fmt.Errorf("admin listener: health is %d %q", resp.StatusCode, h.Status)
+		return fmt.Errorf("admin listener: health is %d %q, failing: %v", resp.StatusCode, h.Status, h.Failing)
 	}
 
 	cert, err := pki.LoadListener(cfg.SecretsDir)

@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false   # the token isn't needed after checkout: don't leave it on disk
+          fetch-depth: 0               # the whole history and its tags, for the migrations check
 
       - name: Text files are stored with LF line endings
         run: |
@@ -39,3 +40,21 @@ jobs:
             echo "$bad"
             exit 1
           fi
+
+      # goose remembers which migrations it applied, not their contents: a released migration that
+      # changed would silently be skipped in production (SPEC §14.2). Since the last release, migrations
+      # may only be added.
+      - name: Migrations present at the last release are unchanged
+        run: |
+          last=$(git tag --list --sort=-creatordate | grep -E '^[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}-[0-9]+$' | head -n 1 || true)
+          if [ -z "$last" ]; then
+            echo "No software release yet: nothing to compare with."
+            exit 0
+          fi
+          bad=$(git diff --name-status "$last" HEAD -- 'server/internal/db/migrations/*.sql' | grep -v '^A' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::Migrations released in $last were changed, renamed or deleted; add a new migration instead:"
+            echo "$bad"
+            exit 1
+          fi
+          echo "Migrations since $last: only additions."

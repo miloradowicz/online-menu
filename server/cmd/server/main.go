@@ -48,7 +48,7 @@ func run(ctx context.Context, getenv func(string) string, stdout io.Writer) erro
 		log.Error("the configuration is invalid; the server doesn't start", "err", err)
 		return err
 	}
-	s, err := start(cfg, log)
+	s, err := start(ctx, cfg, log)
 	if err != nil {
 		log.Error("the server can't start", "err", err)
 		return err
