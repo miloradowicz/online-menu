@@ -21,7 +21,9 @@ full-screen; a Go server with PostgreSQL; a React admin GUI behind Caddy.
   that changes it says so in a warning in CAPITALS and in red (a `diff` code block whose lines start
   with `-`), naming the sections changed.
 - **Commit only when the user asks.** Commits go to `dev`; `release` changes only through a pull request
-  from `dev` (a ruleset enforces it), which deploys to staging, and its merge to production (§14.1).
+  from `dev` (a ruleset enforces it). The pull request deploys the system (server, GUI, `deploy/`) to
+  staging when it changed, and its merge to production; the app is released by uploading its APK
+  (§14.1).
   The repository is **public**: nothing secret or personal goes into it.
 - **Ask** about genuinely ambiguous requirements; don't invent answers.
 - **Small, separately testable increments**; no abstraction or folder before a task needs it.
@@ -37,7 +39,8 @@ full-screen; a Go server with PostgreSQL; a React admin GUI behind Caddy.
   update waiting for confirmation) and stores or compares nothing about them; the server compares. Its caches (image files with their hashes, prepared pictures) only
   save work: whether to reuse one is a local decision. So is how it draws under the "automatic" display
   path: video layer or normal view, by its capabilities and by whether its interface already runs at
-  the display size; it reports the path and why (§11.7). Exceptions: the TV's own certificate renewal
+  the display size; it reports the path and why (§11.7). So is skipping the reinstall right after
+  registration when Android already lists the app as its own installer (§11.12). Exceptions: the TV's own certificate renewal
   and expiry, and the time endpoint (§10, §11).
 - **Unstable networks are normal** (hard requirement): everything reconnects by itself, a dropped
   connection loses nothing, and no feature depends on the network being up at a given time (§1.4).
@@ -45,8 +48,9 @@ full-screen; a Go server with PostgreSQL; a React admin GUI behind Caddy.
   never against the TV's clock (§9.3, §9.4). The one other date check compares certificates with each
   other: no server certificate older than the newest one accepted (§9.3).
 - **Only certificates on record** are accepted; "revoked" and "unknown" are explicit answers (§9.2).
-- **The APK signing key never changes**; offline keys (root CA, server intermediate, signing key) never
-  touch the server, GitHub or server backups (§11.15, §3.8).
+- **The production APK signing key never changes**; production's offline keys (root CA, server
+  intermediate, signing key) never touch the server, GitHub or server backups (§11.15, §3.8). Staging
+  has its own CA and signing key (§14.6).
 - **The admin API never sends finished text**: `{code, params}` only; every text exists in English,
   Russian and Kyrgyz (§11.13, §12.14).
 - **History is append-only** with id + name snapshots, kept forever; no foreign keys from it (§8).

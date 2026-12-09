@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Design complete except the open point in §17 (O12). Implementation planned in `IMPLEMENTATION_PLAN.md`; code only for tasks the user has approved. |
-| **Date** | 2026-12-08 |
+| **Date** | 2026-12-09 |
 | **Working guide** | `CLAUDE.md` (auto-loaded): rules, layout and a map of this file. Until 2026-12-04 it was a condensed copy of this spec; this file is now the **only full record**. |
 | **This file** | The complete specification for the implementation stage. It stands in for the design discussion itself, which is no longer available. |
 
@@ -59,6 +59,9 @@ one PostgreSQL instance are ample; no clustering is planned (derived).
 **TV hardware**: Chinese off-brand Android TVs; two models are available for testing (the sample since
 2026-12-04, a second model since 2026-12-05).
 
+**Operating hours** (2026-12-08): the stores **switch their TVs off at night**. Whatever goes live
+overnight reaches them when they are switched on in the morning (§6.8, §11.12).
+
 **Starting point** (agreed 2026-12-04): the system starts empty; there is no data to import. The product
 name is **"Online TV Menu"** (GUI app name and the TV app's label; renamed from "Online Menu" on 2026-12-08,
 with the repository and the host folders); the TV app gets a simple placeholder icon.
@@ -79,8 +82,9 @@ with the repository and the host folders); the TV app gets a simple placeholder 
   is making thumbnails.
 - **Machines use certificates, people use Microsoft accounts.** TVs authenticate with client
   certificates from a private CA; GUI users sign in with Microsoft Entra ID.
-- **Two-stage deletion.** Archive first, then delete. Archived entities are frozen. (Exception: update
-  plans are settings, not content; they are deleted directly, §5.11.)
+- **Two-stage deletion.** Archive first, then delete. Archived entities are frozen. (Exceptions, deleted
+  directly: update plans, which are settings, not content, §5.11; and expired TVs, which can't be
+  archived, §6.4.)
 - **Nothing is forgotten.** The history log uses snapshot references and, like old image versions and
   thumbnails, is kept forever.
 - **Neutral texts on TVs.** Customers see "No menu assigned", never internal terms like "slot".
@@ -108,7 +112,9 @@ with the repository and the host folders); the TV app gets a simple placeholder 
 | **Schedule** | Of an update plan: **at once**, **one-off** (one date and time) or **recurring** (weekdays and times of day). |
 | **Default plans** | The **default menu plan**, which every franchise starts on, and the **default app plan**, which every TV starts on. Editable; never deleted; at once or recurring only. |
 | **Live / pending** | Live: what TVs are served now. Pending: a change made under a plan that hasn't gone live yet. |
-| **Release** | A pending change going live, at its plan's next time, or at once with **Release now**. |
+| **Release** (of a plan) | A pending change going live, at its plan's next time, or at once with **Release now**; on an app plan, a new app version made available to its TVs (§11.12). |
+| **Software release** | A merge into the repository's `release` branch, with its date-based version, e.g. `2026.12.8-1` (§14.1). Not a plan's release (agreed 2026-12-09). |
+| **App version** | An uploaded APK (§5.10). Released to TVs by their app plan; never "a release" by itself. |
 | **History log** | The unified record of changes to all entities (§8). |
 | **Snapshot reference** | An id plus the name at the time, stored in a history entry so the entry survives deletion. |
 | **Cascade** | An effect on other entities caused by one action. Logged as one entry per affected entity, linked by `caused_by_entry_id`. |
@@ -179,7 +185,9 @@ Admin browser ── HTTPS :443 (Let's Encrypt, HSTS) ──► frontend (Caddy)
 
 Android TV ── TLS :8443, tv.example.com (private CA, client certificates) ──► server: TV listener
 ```
-- The host publishes only **443** (frontend) and **8443** (TV listener). The database is internal only.
+- Docker publishes only **443** (frontend) and **8443** (TV listener; only on the VPN interface if the
+  TVs use the VPN, §13.5). The host's own SSH port is open for deployment (§14.6). The database is
+  internal only.
 - **Two hostnames**: one for the GUI, a separate one for the TVs (e.g. `tv.example.com`) on a separate
   port (e.g. **8443**).
 - The TV **hostname and port are built into the APK**: one build per deployment, always a hostname,
@@ -204,7 +212,8 @@ Android TV ── TLS :8443, tv.example.com (private CA, client certificates) �
 ### 3.5 Server listeners
 - **Admin API listener**: on the internal Docker network only, not published; reached through Caddy's
   proxy.
-- **TV listener**: public. The Go server **terminates TLS itself** and verifies client certificates and
+- **TV listener**: published on its port, to the internet or only on the VPN interface (§3.3). The Go
+  server **terminates TLS itself** and verifies client certificates and
   their records (§9.2). There is no reverse proxy in this path.
 - Admin routes don't exist on the TV listener, and TV routes don't exist on the admin listener.
 
@@ -231,6 +240,7 @@ The server needs at least:
   the secrets folder, §14.2), the credential's **expiry date** (for the Dashboard warning, §12.3), and the app role names
   `MenuManager` and `Admin`;
 - the app's **package name** and the **signing-certificate fingerprint** that uploaded APKs must have;
+- the version it reports: from the environment, set by the deploy (§14.6), not from its build;
 - the trusted TV intermediate(s): two during a replacement (§9.1);
 - the paths of the images and secrets folders;
 - the registration limits per network address: requests per minute and open pending streams (default
@@ -241,6 +251,10 @@ to a local time zone wherever needed. A time a viewer **enters** is in their loc
 converted to UTC; it is **shown** to each viewer in theirs (§12.1); the server **executes** it at that
 UTC moment, which its own clock may show in another zone. Example: "daily 06:00" entered at UTC+6 is
 stored as 00:00 UTC and runs at 00:00 UTC, i.e. 09:00 on a server at UTC+9.
+
+**Daylight saving time** (accepted, 2026-12-08): a recurring time stays at its UTC moment, so for a
+viewer in a zone with daylight saving time it moves by an hour in local time when the clocks change.
+Kyrgyzstan has none (UTC+6). Accepted risk (§13.4).
 
 ### 3.8 Backups and retention
 - **Backup** = `pg_dump` + copies of the images and secrets folders, **weekly**, automated (§13.2). Backup tool and destination → O12.
@@ -281,7 +295,7 @@ stored as 00:00 UTC and runs at 00:00 UTC, i.e. 09:00 on a server at UTC+9.
 ### 4.2 Permissions
 | Action | Menu manager | Admin |
 |---|---|---|
-| View everything, including archived entities | ✓ | ✓ |
+| View everything, including archived entities (managers: except App updates and app plans) | ✓ | ✓ |
 | Franchises & stores: create, edit | ✓ | ✓ |
 | Image-slots: create, edit | ✓ | ✓ |
 | Images: upload, replace, remove (optional sizes), rollback | ✓ | ✓ |
@@ -438,8 +452,8 @@ Owns its stores, its image-slots and up to two placeholder sets (landscape, port
 | franchise | not stored: the store's franchise |
 | rotation | 0° / 90° / 180° / 270°; set by a manager or admin |
 | language | System default \| English \| Русский \| Кыргызча; default "System default"; set by a manager or admin (§11.13) |
-| slot | optional; when it can be set and when it is cleared: §6.6. The **live** slot, the one the TV is served |
-| app plan | **required**; at registration the default app plan unless an Admin picks another; set by Admins. Governs when new app versions are released to it (§11.12) |
+| slot | optional; when it can be set and when it is cleared: §6.6. A change takes effect at once (§6.8) |
+| app plan | **required**; at registration the default app plan unless an Admin picks another; set by Admins. Governs when new app versions are released to it (§11.12). The time it was set is kept, for the outdated-version rule (§12.3) |
 | status | active \| archived \| revoked \| expired |
 | resolution | the resolution the TV displays menus at (§10.7), reported at registration and with every re-check; read-only |
 | display path | video layer or normal view, with the reason for a normal view (§11.7), reported with every re-check; read-only |
@@ -468,7 +482,7 @@ Owns its stores, its image-slots and up to two placeholder sets (landscape, port
 | request ID | returned to the TV; identifies its SSE stream |
 | code | prefix of the public-key fingerprint |
 | public key / certificate request | signed on approval |
-| Android ID, device model, Android version, display resolution (§10.7) | self-reported by the TV |
+| Android ID, device model, Android version, display resolution (§10.7), app version | self-reported by the TV |
 | network address | where the request came from |
 | first seen, last contact | contact = a request or an open stream; drives the 7-day expiry |
 | outcome | open / approved / dismissed / expired / replaced (derived) |
@@ -480,7 +494,7 @@ Owns its stores, its image-slots and up to two placeholder sets (landscape, port
 ### 5.9 Dismissed device
 Android ID (identifies the device), device model (for display), code, date, dismissed by.
 
-### 5.10 App release (APK)
+### 5.10 App version (APK)
 Version (Android version code decides "higher", derived), version name, upload date, uploaded by, file
 (≤ 200 MB), and its **SHA-256 hash** (computed at upload; sent with the APK so the TV can check its
 download, §11.12). The App updates page shows how many TVs run each version.
@@ -495,9 +509,11 @@ Two kinds with the same fields: **menu update plans** (managers and admins) and 
 | kind | menu \| app |
 | name, description | name unique among plans of its kind |
 | schedule | **at once**; **one-off**: one date and time, in the future when set; or **recurring**: at least one weekday and at least one time of day. Entered in the viewer's local time zone, **stored in UTC**, executed at that UTC moment, shown to each viewer in their local time zone (§3.7, §12.1). For a recurring plan the conversion can shift the weekday (Monday 02:00 at UTC+6 = Sunday 20:00 UTC) |
+| released versions | **app plans only** (agreed 2026-12-09): every app version released on the plan, with the time it was released. Recorded when it happens, never worked out again from the schedule (schedules are edited, plans created later). A **new** app plan starts with the version the default app plan has released at that moment (§11.12) |
 | revision | optimistic locking |
 
-- **Default plans**: one per kind, created with the system, schedule **at once** to begin with: the
+- **Default plans**: one per kind, created with the system, schedule **every day at 21:00 UTC** (03:00
+  in Bishkek, UTC+6) to begin with (agreed 2026-12-09; before: at once): the
   **default menu plan** (every franchise starts on it) and the **default app plan** (every TV
   starts on it). Their name, description and schedule can be edited, but the schedule can only be **at
   once or recurring**. They can **never be deleted**.
@@ -674,7 +690,9 @@ schedule edited to "at once") logs `released` per slot or placeholder set, cause
 change's events. **App plans** likewise (agreed 2026-12-08): an operation that changes the latest app
 version released to a TV (its app plan changed, its plan deleted with a replacement, a one-off plan's
 TVs moved to the default plan, its plan's schedule edited to "at once") sends that TV **app update
-available**; its re-check then says whether it needs the update (§11.12).
+available**; its re-check then says whether it needs the update (§11.12). A version newly released on an
+app plan (at the plan's time, at upload on an "at once" plan, or by a schedule edited to "at once") is
+logged as `released` on that plan (agreed 2026-12-09).
 
 **Franchise**
 | Operation | Who | Requires | History | Events to TVs |
@@ -715,14 +733,14 @@ available**; its re-check then says whether it needs the update (§11.12).
 | Un-archive | M/A | archived; if its franchise is archived, pick an active one (= move) | `unarchived` (+ move entries) | slot un-archived → assigned TVs (or the move's events) |
 | Delete | Admin | archived; no active TV assigned | `deleted` → `slot_unassigned` per archived / expired TV still assigned | assignment changed → those TVs (derived) |
 
-**Placeholder set** (requires an active franchise and, for images, the §7.2 checks; goes live per the franchise's menu plan, except the upload that creates a set, §6.8)
+**Placeholder set** (requires an active franchise and, for images, the §7.2 checks; goes live per the franchise's menu plan, except a change that brings a set back while none of that orientation is live, §6.8)
 | Operation | Who | History | Events to TVs |
 |---|---|---|---|
 | Upload 1080p (creates the set) | M/A | `image_uploaded`; live at once, whatever the plan, while no set of that orientation is live (§6.8) | placeholder changed → the franchise's TVs of that orientation |
 | Upload / replace / remove an optional size | M/A | `image_uploaded` / `image_replaced` / `image_removed` | same |
 | Replace 1080p | M/A | `image_replaced` | same |
 | Remove the whole set (creates an empty-set version) | M/A | `placeholder_set_removed` | same |
-| Roll back (also restores a removed set; not offered on empty-set versions) | M/A | `image_rolled_back` | same |
+| Roll back (also restores a removed set; not offered on empty-set versions) | M/A | `image_rolled_back`; restoring a set while none of that orientation is live: live at once, whatever the plan (§6.8) | same |
 | Release now (a pending change) | M/A | `released` | same |
 | Discard pending (a pending change) | M/A | `pending_discarded` | — |
 
@@ -753,7 +771,7 @@ available**; its re-check then says whether it needs the update (§11.12).
 |---|---|---|---|---|
 | Dismiss | M/A | open **pending** request (re-key requests can't be dismissed) | `dismissed` | "dismissed" on its request stream |
 | Un-dismiss | Admin | dismissed device | `undismissed` | none; the TV retries on its next app start |
-| Upload APK | Admin | our package name; our signing key; higher version; ≤ 200 MB | `app_uploaded` (previous → new version) | app update available → each TV at its app plan's release: at once on an "at once" plan (§11.12) |
+| Upload APK | Admin | our package name; our signing key; higher version; ≤ 200 MB | `app_uploaded` (previous → new version) → `released` per "at once" app plan | app update available → each TV at its app plan's release: at once on an "at once" plan (§11.12) |
 
 **Automatic (System user)**
 | Trigger | Effect | History |
@@ -762,7 +780,7 @@ available**; its re-check then says whether it needs the update (§11.12).
 | A TV's certificate expiry date passes | TV → **expired**; open connections closed | `certificate_expired` |
 | The latest certificate issued to a revoked TV expires | record deleted | `deleted` |
 | A pending or re-key request has had no contact for 7 days | request expired | `request_expired` |
-| A plan's release time arrives | its pending changes go live; app updates are released to its TVs (§6.8, §11.12) | `released` per slot or placeholder set that changed |
+| A plan's release time arrives | its pending changes go live; app updates are released to its TVs (§6.8, §11.12) | `released` per slot or placeholder set that changed; for an app plan, `released` when a newer version is released on it |
 | A one-off plan has run | plan deleted; its franchises (menu) or TVs (app) move to the default plan of its kind, its slots back to their franchise's plan; TVs whose latest released app version changes get app update available | `deleted` (plan) → `plan_changed` per entity |
 
 ### 6.8 Update plans: holding and releasing changes
@@ -779,9 +797,10 @@ notifications when they go live. **Nothing is pushed or downloaded ahead of time
 Everything else takes effect at once: names, descriptions, rotation, language, moves, archiving, the
 automatic unassignments they cause, and **every change of a TV's slot** (assign, change, unassign; TVs
 have no menu plan, agreed 2026-12-05). Also at once, whatever the plan: a **new slot's first image** (no
-TV shows the slot yet, and it would have nothing live otherwise), and the **upload that creates a
-placeholder set** while no set of that orientation is live, also after a removed set (the TVs it
-concerns have only the text screen meanwhile; agreed 2026-12-08).
+TV shows the slot yet, and it would have nothing live otherwise), and a change that **brings a
+placeholder set back while no set of that orientation is live**: the upload that creates it, also
+after a removed set (agreed 2026-12-08), or a rollback that restores a removed set (agreed 2026-12-08,
+spec review). The TVs it concerns have only the text screen meanwhile.
 
 **Pending and live**
 - A change under a plan whose schedule is **at once** goes live immediately: the behaviour without plans.
@@ -801,6 +820,10 @@ concerns have only the text screen meanwhile; agreed 2026-12-08).
 - Releases run **at or after** their time: the scheduler checks every minute, and after a server outage
   it releases everything overdue at start-up; several missed times of a recurring plan count as one
   release. A change counts for a release if it was saved before the release runs.
+- TVs that are switched off when a change goes live (the stores switch them off at night, §1.3) get it
+  when they are switched on, through the re-check: they show their cached picture until the new one is
+  downloaded and prepared, up to about a minute (the download jitter, §10.5, plus preparation). With
+  the default menu plan's nightly schedule (§5.11), that is the normal case.
 - **A one-off plan always fires** (agreed 2026-12-05): if its time passes while the server is down, it
   fires **once** as soon as the server is back up, then is deleted as usual and what used it moves to the
   default plan; the normal flow applies from then on. The same holds for app plans.
@@ -820,7 +843,11 @@ Every discard is logged as `pending_discarded`, caused by the operation's entry.
 nothing.
 
 **App updates follow the same logic** (§11.12): a version uploaded at time *U* is released on a plan at
-that plan's **first release time after *U*** (on "at once": at *U*). A TV that joins the plan later, by
+that plan's **first release time after *U*** (on "at once": at *U*). Each app plan records the versions
+released on it and when (§5.11). Two exceptions release at once, whatever the schedule (agreed
+2026-12-09): an upload while a plan has **released nothing yet** (a fresh deployment's first version,
+like a new slot's first image), and an Admin's **Release now** on the plan's page, which releases the
+newest upload on it. A TV that joins the plan later, by
 registration or a plan change, gets every version already released on it at once: a plan change sends
 it "app update available" (§6.7; agreed 2026-12-08), and a registration's first re-check tells it.
 
@@ -830,6 +857,7 @@ it "app update available" (§6.7; agreed 2026-12-08), and a registration's first
 | Create | M/A (menu), Admin (app) | unique name; schedule (a one-off time in the future) | `created` |
 | Rename / edit description / edit schedule | same | — (default plans: at once or recurring only) | `renamed` / `description_changed` / `schedule_changed` (old → new) |
 | Delete | M/A (menu), Admin (app) | not a default plan; a replacement plan for its franchises (menu) or TVs (app) | `deleted` → `plan_changed` per franchise, slot or TV that used it |
+| Release now (app plan; agreed 2026-12-09) | Admin | an upload newer than the plan's released version | `released` on the plan (previous → new version); "app update available" to its TVs |
 
 ---
 
@@ -897,9 +925,9 @@ it "app update available" (§6.7; agreed 2026-12-08), and a registration's first
 - Frozen while the franchise is archived; its active TVs keep showing it.
 - Served with the same selection rules as slot images (§7.5); rotated by the TV.
 - Cached on the TV and pushed via SSE like the menu image (§10).
-- Changes go live per the **franchise's menu plan** (§6.8), except the upload that **creates** a set
-  while none of that orientation is live: it goes live at once, like a new slot's first image
-  (agreed 2026-12-08).
+- Changes go live per the **franchise's menu plan** (§6.8), except a change that brings a set back
+  while none of that orientation is live: the upload that **creates** a set, or a **rollback** that
+  restores a removed one. It goes live at once, like a new slot's first image (agreed 2026-12-08).
 - Old files of a set are kept until the **franchise** is deleted, also after the set is removed, so its
   versions can still be rolled back.
 - **When a TV shows its placeholder**:
@@ -919,7 +947,7 @@ it "app update available" (§6.7; agreed 2026-12-08), and a registration's first
   - ≤ 768 → **768p**;
   - anything larger → **1080p**.
 - The server serves the **smallest available size ≥ the TV's class** from the **live** version of the
-  TV's live slot (720p → 768p → 1080p; pending changes aren't served, §6.8). 1080p always exists, so there is always an answer.
+  TV's slot (720p → 768p → 1080p; pending changes aren't served, §6.8). 1080p always exists, so there is always an answer.
 - Examples:
 
   | Panel | Class | Slot has | Served | Fallback warning |
@@ -1006,7 +1034,7 @@ it "app update available" (§6.7; agreed 2026-12-08), and a registration's first
 | `placeholder_set_removed` | placeholder | the removed set (orientation) |
 | `schedule_changed` | update plan | old schedule → new schedule |
 | `plan_changed` | franchise or slot (menu plan), TV (app plan): set by a user, or caused by a plan's deletion (by a user, or by the System for a one-off plan) | old plan → new plan |
-| `released` | slot, placeholder: a pending change went live, by the System at the plan's time or by a user with Release now (a direct action). It references the change it released (the newest, if several piled up) | live version → new one |
+| `released` | slot, placeholder: a pending change went live, by the System at the plan's time or by a user with Release now (a direct action). It references the change it released (the newest, if several piled up). App plan (agreed 2026-12-09): a newer app version was released on it, by the System at the plan's time, by an Admin with Release now, or caused by an upload (on an "at once" plan, or one that has released nothing yet) or a schedule edited to "at once" | live version → new one (app plan: previous → new app version) |
 | `pending_discarded` | slot, placeholder: by a user with Discard pending, or caused by an archive or deletion | the discarded version |
 
 Entries for changes made under a plan whose schedule isn't "at once" note the plan and the time they
@@ -1107,7 +1135,8 @@ TVs authenticate with **client certificates** (mutual TLS). The server runs the 
 - **Limits per network address**: the registration endpoint accepts **20 requests per minute**; at most
   **20 open pending streams**. The time endpoint is not counted in these; it has its own limit of
   **60 requests per minute** per address (configurable, agreed 2026-12-04).
-  - Both limits are **settings in the server configuration** (default 20). Raise them when stores reach
+  - All three limits are **settings in the server configuration** (defaults 20, 20 and 60). Raise them
+    when stores reach
     the internet through **one shared address** (central firewall, VPN): then all TVs count as one
     address, e.g. at the first rollout or when TVs re-register after a database restore.
   - A TV refused because of a limit treats it like a **network error**: it retries with the usual
@@ -1325,6 +1354,17 @@ A request whose Android ID belongs to an **active or archived** TV.
   help without that check (agreed 2026-12-08, closing O17).
 - TV private keys live in the **Android Keystore** and can't be exported, so copying the app's files
   (e.g. via adb) doesn't yield a usable key; Android app backup is disabled (§11.1).
+- **Staging** (agreed 2026-12-09) has its own private CA, its own APK signing key (kept in GitHub) and
+  its own package name (§14.6). A leak of any of them reaches only the staging test TVs: a staging app
+  trusts only the staging root, the production server trusts only its own TV intermediate and its own
+  records, Android updates an app only with the same package name and key, and the production server
+  accepts only APKs with the production package name and key. Production's security never rests on
+  the app's signing key anyway: the TV protocol is public, and anyone can write a client; what counts
+  is the client certificate, issued only after the code check.
+- **The TV installs only its own package** (agreed 2026-12-09): a downloaded APK with another package
+  name is discarded, so a compromised server or a mistaken upload can't make a TV install a different
+  app (Android itself would install it as a second app). A check of what it installs, like the hash
+  check, not a decision of the TV's.
 
 ---
 
@@ -1342,7 +1382,7 @@ A request whose Android ID belongs to an **active or archived** TV.
 | Placeholder image | required | Conditional download, like the menu image: the placeholder for the TV's orientation and size class, or "none"; never refused for slot reasons. |
 | Certificate renewal | required | New key / request → signed certificate (kept as the pending renewal). |
 | Reports | required | Menu visible / hidden / screen off (§10.7, §11.11). |
-| APK | required | The app version released to this TV, with its hash (§11.12). |
+| APK | required | The app version released to this TV, with its hash (§11.12). For the one-time reinstall right after registration: the version the TV runs, if the server has it (agreed 2026-12-09). |
 
 - All TV endpoints are **versioned**; the TV sends its **app version with every request**; every
   response carries the **server time**.
@@ -1381,6 +1421,9 @@ not when it is made. Slot changes on a TV take effect at once.
   - display info;
   - **update available: yes / no**: whether a newer app version than the one the TV reports has been
     released to it (§11.12). The server compares; the TV doesn't.
+  - **own version available: yes / no** (agreed 2026-12-09): whether the server holds an uploaded APK
+    of exactly the version the TV reports. Used only for the reinstall right after registration
+    (§11.12).
 - The server identifies the TV by its client certificate.
 - The re-check carries **no image information**: images are checked by **conditional download** (§10.4).
 - After every re-check the TV runs the conditional downloads for its menu image (if assigned) and its
@@ -1391,7 +1434,7 @@ not when it is made. Slot changes on a TV take effect at once.
 - Images are identified by the **SHA-256 hash** of the exact file (computed once at upload, §3.6).
 - **Menu image**: the TV asks for "my menu image" and sends the **hash of the file it has cached**
   (HTTP `If-None-Match`), if any. The server refuses if the TV is archived, has no slot, or its slot is
-  archived. Otherwise it picks the TV's live slot, its live version (§6.8) and the size class (§7.5), and:
+  archived. Otherwise it picks the TV's slot, its live version (§6.8) and the size class (§7.5), and:
   - if that file's hash equals the TV's → **"not modified"** (HTTP 304, no body): the TV keeps its file;
   - otherwise → the file as uploaded, labelled with **its hash** (HTTP `ETag`).
 - **Placeholder**: the same, through its own request; never refused for slot reasons. (derived) If the
@@ -1470,9 +1513,9 @@ not when it is made. Slot changes on a TV take effect at once.
 | "unknown" answer | wipe all data; register again automatically |
 | registration refused by a rate limit or stream cap | treat as a network error: retry with backoff; keep showing the code |
 | certificate expired (by fresh server time) | wipe all data; register again automatically |
-| app update available | re-check; if it answers "update available: yes", after 0–10 min download the APK; install it automatically as soon as it is verified (§11.12) |
+| app update available | re-check; if it answers "update available: yes", after 0–10 min download the APK; install it automatically as soon as it is verified: its hash, and its package name is the app's own (§11.12) |
 | re-check: "update available: yes" (e.g. after reconnecting) | the same: after 0–10 min download, verify, install |
-| first re-check after registration | "update available: yes": download **at once** (no wait), verify, install at once (Android's dialog, if it asks, opens by itself); "no": reinstall its own version once, the same way (§11.12) |
+| first re-check after registration | "update available: yes": download **at once** (no wait), verify, install once the app's screen is in front (after the home app selection, in launcher mode), within the setup window (Android's dialog, if it asks, opens by itself); "no": reinstall its own version once, the same way, if "own version available: yes" and Android doesn't already list the app as its own installer; otherwise nothing. Once the window has closed (10 minutes, or an app restart), the normal rules (§11.12) |
 
 ### 10.7 Reports from the TV
 - **Menu visible / hidden / screen off**: whenever Android signals a change (§11.11), and with **every
@@ -1608,14 +1651,14 @@ Bringing a screen to the front needs "Display over other apps"; a foreground ser
   choice survives app updates, but switching launcher mode off and on again needs it again, and so does
   a wipe (§11.9). Until it is chosen, the staff screen offers **Set as home app** (§11.7), so a dismissed
   choice can be made later.
-- **Right after registration** (agreed 2026-12-08, closing O16): if launcher mode is on (set by an
-  Admin in the Register dialog, §12.8), the app opens the **home app selection** by itself, the same
-  screen as **Set as home app**: Android's home-role dialog where the TV has one, otherwise the TV's
-  home app settings. Someone is at the TV then (§11.14), as for the installation right after
-  registration (§11.12), which comes first because it restarts the app: the selection opens once the
-  app has restarted after it, or at once if that installation was declined or failed. It opens by
-  itself only this once per registration; left without a choice, the "Setup unfinished" note and the
-  staff screen remain.
+- **Right after registration** (agreed 2026-12-08, closing O16; order reversed 2026-12-09): if launcher
+  mode is on (set by an Admin in the Register dialog, §12.8), the app opens the **home app selection**
+  by itself, at once, the same screen as **Set as home app**: Android's home-role dialog where the TV
+  has one, otherwise the TV's home app settings. Someone is at the TV then (§11.14). It comes
+  **before** the installation right after registration (§11.12), which starts once the app's screen
+  is back in front, so both open in the app run that completed the registration, inside its setup
+  window, and the installation's restart simply ends the setup. It opens by itself only this once per
+  registration; left without a choice, the "Setup unfinished" note and the staff screen remain.
 - **Otherwise the app never asks by itself**: a dialog popping up over the menu would face the
   customers, and launcher mode switched on later is often switched on when nobody is at the TV. Someone
   chooses the app through the staff screen's **Set as home app**, prompted by the "Setup unfinished"
@@ -1694,6 +1737,7 @@ if there is no placeholder, the **full-screen text fallback**.
 | Text fallback | Full-screen text: franchise, store, TV name and status text |
 | Update needs confirmation | Only where Android insists on confirming an install (§11.12): a small note in the **bottom-left corner**, in the overlay's style (small text, contrasting background), e.g. "Update available: press OK to install" |
 | Setup unfinished | Launcher mode on, but the app isn't the home app (§11.3): the same kind of note, e.g. "Setup unfinished: hold OK". Below the update note when both apply |
+| Staging marker | **Staging builds only** (agreed 2026-12-09): a small permanent "STAGING" marker on every screen, and the label "Online TV Menu STAGING", so a staging app on the wrong TV is obvious at once (§14.6). Never in production builds |
 | Staff screen | Opened by a **long press of OK** on any of the app's screens; closed by **Back** or after **30 s** without a key press. Shows: **pending actions**, each only while it applies: **Install update** (opens Android's confirmation for an update waiting for one) and **Set as home app** (launcher mode on, the app not the home app: Android's home-role dialog where the TV has one, otherwise the TV's home app settings, §11.3); a **read-only status**: TV name, store, connected or not, app version, home app yes / no; and **TV settings** (opens the TV's own settings). Nothing on it changes what the server decides (rotation, language, launcher mode, display path): it only completes what Android insists a person confirms (agreed 2026-12-07) |
 - **No Android ID** in the overlay or the text fallback: those are visible to every customer. The
   Android ID is shown only on the registration screen (and on the GUI's TV detail page).
@@ -1791,7 +1835,7 @@ The event-by-event reactions are in §10.6. In addition:
   it launcher mode (§11.3), so the TV's own launcher is back and a revoked TV doesn't stay the home app
   with only its Register button. After registering again, launcher mode comes from the server like
   every setting: off on a new record unless an Admin sets it (also in the Register dialog, §12.8), as
-  recorded on a kept one (re-key, §9.13); either way someone chooses the app as home app again.
+  recorded on a kept one (re-key, §9.7, §9.13); either way someone chooses the app as home app again.
 
 ### 11.10 Certificate renewal and expiry on the TV
 - With fresh server time, the TV checks its certificate dates:
@@ -1836,9 +1880,22 @@ The event-by-event reactions are in §10.6. In addition:
 - **Release** (agreed 2026-12-05): every TV has an **app plan** (the default app plan unless an Admin
   picks another) and gets the new version at that plan's next time; on an "at once" plan, as soon as it
   is uploaded (§5.11, §6.8). Nothing is announced or downloaded ahead of that. The **latest app version
-  released to a TV** is the newest upload whose release has come on its plan (when that is: §6.8); if
-  several uploads fall between two releases, the newest wins. A version waiting for its release can't
-  be held or cancelled: a newer upload overtakes it (agreed 2026-12-08).
+  released to a TV** is the newest version its plan has released. Each app plan **records** what it
+  releases and when, as it happens (§5.11; agreed 2026-12-09): at the plan's time it releases the
+  newest upload since its last release (if several uploads fall between two releases, the newest
+  wins). A new app plan starts where the default app plan is. A version waiting for its release can't
+  be held or cancelled: a newer upload overtakes it (agreed 2026-12-08). Every release on a plan is
+  logged (`released`, §8.2).
+- **At once, whatever the schedule** (agreed 2026-12-09): an upload while a plan has **released nothing
+  yet** (a fresh deployment's first version, so TVs can be set up on day one), and **Release now** on
+  the plan's page (Admins), which releases the newest upload on that plan.
+- **The version to set TVs up with** (agreed 2026-12-09): each app plan's page offers its released
+  version for **download** (Admins). An Admin gives a copy to whoever sets up TVs (§11.14). A copy from
+  the server is always a version the server has, so the reinstall after registration works; an older
+  copy is simply updated at registration.
+- **Version** (agreed 2026-12-09): the app's version is the release in which `tv/` last changed
+  (§14.1), e.g. version name `2026.12.8-1`, version code `2026120801`; it changes only when the app
+  does.
 - **Archived TVs update too** (agreed 2026-12-05): they stay connected, and an update is not a user's
   edit, so they follow their app plan like active TVs. Their app plan can't be changed while they are
   archived (frozen, §6.2), and Needs attention counts only active TVs.
@@ -1850,7 +1907,8 @@ The event-by-event reactions are in §10.6. In addition:
   Offline TVs get "update available: yes" in their re-check when they reconnect.
 - The TV downloads the APK **in the background** (after a random 0–10 minute wait) while the menu keeps
   showing, and **verifies it against the hash the server sends with it** before installing it; a broken
-  download is discarded and retried.
+  download is discarded and retried. It installs only an APK whose **package name is its own** (§9.14;
+  agreed 2026-12-09); any other is discarded.
 - The TV then **installs it automatically, at once**: nobody presses a button (agreed 2026-12-05). The
   TV keeps no schedule of its own. The spec sets no rule for release times (agreed 2026-12-05): users
   are asked verbally to avoid the stores' network maintenance time, and a TV that misses its release
@@ -1872,18 +1930,38 @@ The event-by-event reactions are in §10.6. In addition:
   (§11.14), so that is when Android's confirmation costs nothing. On the TV's first connection with its
   new certificate, the re-check tells it whether an update is available on the app plan chosen when it
   was registered.
-  - **Update available**: the TV downloads it at once (no 0–10 minute wait) and starts the installation
-    at once; Android's confirmation, where it asks, **opens by itself**, with no note or offer first.
+  - **The setup window** (agreed 2026-12-09): Android's screens open by themselves only in the app run
+    that completed the registration, from the registration until the installation starts, and for at
+    most **10 minutes**. Nothing about it is stored: any restart of the app (a crash, a power cut, the
+    installation itself) closes it. Where launcher mode is on, the home app selection opens first
+    (§11.3); the installation starts once the app's screen is **back in front** (Back, or Home once the
+    app is the home app) and the APK is downloaded and verified. If the person leaves for the TV's own
+    launcher instead, the menu comes back after 15 minutes (§11.11), when the window has closed, so no
+    dialog pops up over the menu by itself.
+  - **Update available**: the TV downloads it at once (no 0–10 minute wait) and installs it as above;
+    Android's confirmation, where it asks, **opens by itself**, with no note or offer first.
   - **No update**: the TV reinstalls the version it runs, **once**, the same way (served by the same APK
-    download). It makes the app its own installer, so later updates are silent where the model allows it
-    (whether it does is recorded per model in P2).
-  - If nobody confirms (Android's dialog is cancelled), the normal rules apply from then on: an update
+    download), **if the server has that version** ("own version available", §10.3; agreed 2026-12-09)
+    and **Android doesn't already list the app as its own installer** (the installer of record, from
+    `getInstallSourceInfo`; e.g. a re-registration after a wipe on a TV that has updated itself before;
+    agreed 2026-12-09). Skipping it then is a local decision, like reusing a cache: the reinstall would
+    change nothing.
+    It makes the app its own installer, so later updates are silent where the model allows it (whether
+    it does is recorded per model in P2). The version the TV runs is served even if its plan hasn't
+    released it yet (the TV runs it already). If the server doesn't have it at all (sideloaded with a
+    build never uploaded), the TV skips the reinstall: the released version could be a downgrade,
+    which Android refuses. The first later update that needs a confirmation then shows the note.
+  - If nobody confirms (Android's dialog is cancelled), or the window closes before the installation
+    starts, the normal rules apply from then on: an update installs as soon as it is verified, and one
     that needs a confirmation shows the "Update available" note. This happens after each registration:
     the first setup, and a re-registration after a wipe. Right after registration is the only time
-    Android's screens open without someone pressing OK first: this dialog, then, where launcher mode is
-    on, the home app selection (§11.3; agreed 2026-12-08).
-- While Android replaces the app, the **menu is gone for about 20 s** (seen on the sample); that is why
-  TVs can be put on an app plan with a release time outside opening hours.
+    Android's screens open without someone pressing OK first: where launcher mode is on, the home app
+    selection, then this dialog (§11.3; agreed 2026-12-08, order reversed 2026-12-09).
+- While Android replaces the app, the **menu is gone for about 20 s** (seen on the sample). The stores
+  switch their TVs off at night (§1.3), so a release at night (the default plans' starting schedule,
+  §5.11) reaches them when they are switched on in the morning: they install within the 0–10 minute
+  wait after switch-on, usually before or around opening (agreed 2026-12-09). An Admin can set any
+  other time, e.g. one while the TVs are on but the store is quiet.
 - Needs the one-time **"Install unknown apps"** permission.
 - After installing, the app **restarts by itself** (Android's "package replaced" notification; it worked
   on the sample) and reports its new **app version**.
@@ -1891,7 +1969,8 @@ The event-by-event reactions are in §10.6. In addition:
   (and with it the TV's key pair). A bad release is fixed by uploading a newer one.
 - GUI: the TV list and detail page show the app version; the App updates page lists the uploaded
   versions and how many TVs run each; **active TVs on an outdated version for more than 7 days** after
-  a newer version was released to them → Needs attention.
+  a newer version was released to them (counted from the later of that release and the TV joining its
+  plan; agreed 2026-12-09) → Needs attention.
 
 ### 11.13 Languages
 - The app is **multilingual**: **English, Russian and Kyrgyz**.
@@ -1912,7 +1991,8 @@ The event-by-event reactions are in §10.6. In addition:
   native speaker (agreed 2026-12-04).
 
 ### 11.14 First-time TV setup (checklist)
-1. Sideload the APK once (USB or adb).
+1. Sideload the app once (USB or adb), from a copy an Admin downloaded from the app plan's page (the
+   version released on the plan the TV will be on, §12.15; agreed 2026-12-09).
 2. Grant **"Display over other apps"** and **"Install unknown apps"** where the TV offers their
    settings screens (§11.2).
 3. Switch off the brand's own auto power-off, if it has one.
@@ -1920,17 +2000,23 @@ The event-by-event reactions are in §10.6. In addition:
    company VPN, whichever the deployment uses (§3.3).
 5. Open the app, note the code on the screen, and register the TV in the GUI (code check). If the TV is
    to run in **launcher mode** (§11.3), an Admin switches it on in the Register dialog (§12.8).
-6. Stay at the TV until, right after registration, the app installs the update (or reinstalls itself)
-   and restarts (§11.12); confirm Android's dialog when it appears.
-7. In launcher mode, the home app selection then opens by itself: choose the app (if it was missed, or
-   launcher mode is switched on later: staff screen → **Set as home app**, §11.7). Check in the GUI that
-   the TV reports "home app: yes" (it shows at once, §10.7).
+6. Stay at the TV. In launcher mode, the home app selection opens by itself right after registration:
+   choose the app, then press Back or Home to return to it (if it was missed, or launcher mode is
+   switched on later: staff screen → **Set as home app**, §11.7). Check in the GUI that the TV reports
+   "home app: yes" (it shows at once, §10.7).
+7. Back in the app, it installs the update (or reinstalls itself) and restarts (§11.12); confirm
+   Android's dialog when it appears. Both open by themselves only within 10 minutes of registration
+   (agreed 2026-12-09; before: installation first, selection after the restart).
 
 ### 11.15 App signing key
 - Separate from the CA: a private key plus a **self-signed certificate** in a password-protected
   keystore, created once with about **30 years** validity.
-- Used only to build release APKs; **never on the server or the TVs**. Kept **offline**, with at least
-  one **backup** in a separate place.
+- Used only to **sign** release APKs, by hand on the offline machine (agreed 2026-12-09): CI builds them
+  unsigned and attaches a build provenance record, checked with `gh attestation verify` before signing,
+  so the signed APK is exactly what CI built from the release tag (§14.1). **Never on the server,
+  GitHub or the TVs.** Kept **offline**, with at least one **backup** in a separate place.
+- This is the **production** key. Staging has its own key and package name, kept in GitHub's `staging`
+  environment (§14.6; agreed 2026-12-09).
 - **Must never change**: updates must be signed with the same key, and the Android ID depends on it.
   Android 9+ key rotation is **not** used (it's unclear whether the Android ID survives it).
 - The server knows only its **fingerprint**, to check uploaded APKs.
@@ -1996,12 +2082,16 @@ The event-by-event reactions are in §10.6. In addition:
   registrations, re-key requests, CA expiry and outdated app versions stay visible whatever the filter.
 - **Summary cards**, each linking to its details:
   - **Pending registrations**;
-  - **Offline TVs** (of total);
+  - **Offline TVs** (of all active TVs);
   - **Needs attention**;
   - **Certificates expiring ≤ 30 days**: auto-renewal (due from day 90) hasn't happened. Counts
     **active and archived** TVs, not revoked or expired ones.
-- **Offline TVs** list: name, store, franchise, offline duration. A TV counts as **offline after 5
-  minutes** without an SSE connection (grace period for blips).
+- **Offline TVs** list (**active** TVs only; agreed 2026-12-08): name, store, franchise, offline
+  duration, and the **last screen state** the TV reported before going offline. "Screen off" there most
+  likely means switched off (the stores switch their TVs off at night, §1.3); TVs that went offline
+  with the screen on (vanished while on, or unplugged) are listed **first**. The state is a hint: a
+  report sent just as the Wi-Fi drops can be lost (§10.7). A TV counts as **offline after 5 minutes**
+  without an SSE connection (grace period for blips).
 - **Needs attention** list (offline TVs are **not** included; they have their own card and list):
   - **active** TVs with no slot, or with an archived slot;
   - slots whose TVs get a fallback size (§7.3);
@@ -2014,7 +2104,8 @@ The event-by-event reactions are in §10.6. In addition:
     non-active TVs;
   - **active** TVs whose menu has been **hidden for more than 30 minutes** ("screen off" doesn't count);
   - **active** TVs running an **outdated app version for more than 7 days** (counted from when the
-    first version newer than the one the TV runs was **released to that TV**, §11.12);
+    first version newer than the one the TV runs was **released to that TV**: its release on the TV's
+    plan, or the TV joining that plan, whichever is later, §11.12);
   - **active** TVs whose display path setting is **automatic** but which report **normal view because
     something failed** (no usable encoder, video path failed, a picture failed to prepare): their menu is
     probably drawn below the panel's resolution (§11.7; agreed 2026-12-05). A normal view because the
@@ -2153,7 +2244,8 @@ Used in the Register dialog and in TV edit.
   versions are listed as "Set removed" without Rollback.
 - The same fallback, rollback and remove warnings as slots.
 - Pending changes shown as on a slot's page, with **Release now** and **Discard pending**; they go live
-  per the franchise's menu plan (the upload that creates a set while none is live: at once, §7.4).
+  per the franchise's menu plan (the upload that creates a set, or a rollback that restores a removed
+  one, while none is live: at once, §7.4).
 - Read-only while the franchise is archived.
 
 ### 12.11 History
@@ -2210,7 +2302,9 @@ Used in the Register dialog and in TV edit.
   stored and executed in UTC. Editing a schedule says how many pending changes move with it, or go live at once if
   the new schedule is "at once".
 - **Detail page**: the fields, the next release, what uses the plan (links), the pending changes
-  waiting for it, and its **History** tab.
+  waiting for it, and its **History** tab. **App plans** also show the versions released on them and
+  when, **Release now** (when an upload is newer than the released version) and **Download** of the
+  released version, to set up TVs with (§11.12; agreed 2026-12-09).
 - **Delete** (not the default plans; menu plans: managers and admins, app plans: Admins): the dialog
   lists what uses the plan, asks for the **replacement** (the default plan preselected), and says how
   many pending changes will go live at once because of it.
@@ -2260,26 +2354,39 @@ Used in the Register dialog and in TV edit.
 - A forged registration approved by mistake gets menu images and names, nothing more (§9.14).
 - Restoring the database and the secrets folder from the same backup defeats the certificate journal
   (§3.9).
+- Recurring plan times move by an hour in local time for viewers in a zone with daylight saving time
+  (§3.7).
 
 ### 13.5 Setting up a deployment (derived outline)
 1. Create the PKI offline: root CA, server intermediate (server-auth only, pathLen=0), TV intermediate
    (client-auth only, pathLen=0), and the server TLS certificate for the TV hostname.
 2. Put the TV intermediate key and certificate and the server certificate, chain and key into
    `/srv/online-tv-menu/secrets`; keep the root and server intermediate keys offline.
-3. Create the app signing keystore (once, ~30 years) and back it up offline.
-4. Build the APK with the TV hostname and port and the root CA certificate built in.
+3. Create the app signing keystore (once, ~30 years) and back it up offline (production; staging's key
+   is kept in GitHub, §14.6).
+4. Put the TV hostname and port and the root CA certificate into the GitHub environment's variables;
+   CI builds the APK with them built in (§14.1). Production APKs are then signed by hand (§11.15).
 5. Register the GUI app in Entra (single tenant, platform Web, redirect address
    `https://<GUI hostname>/<callback path>`) with the app roles `MenuManager` and `Admin`, assigned to
    the two groups under Enterprise applications, with **Assignment required: No** (a user in neither
    group must still reach the Not authorized page, §4.1); put the tenant ID (the GUID: the token issuer
    is checked against it), the client ID, the client credential and its expiry date into the server
-   configuration.
+   configuration. Each deployment gets its **own client secret** in the registration (staging's
+   included): a registration holds several, each with its own expiry, deleted on its own.
 6. DNS for both hostnames; publish ports 443 and 8443 only (8443 only on the VPN interface if the TVs
-   use the VPN, below); start the three containers.
+   use the VPN, below), besides the host's SSH port for deployment (step 7); start the three
+   containers.
 7. Deployment access (§14.6): a `deploy` user with the deploy script as its forced command; its key and
    the host's SSH key into the GitHub environment (`staging` or `production`).
 8. If the stores reach the internet through one shared address, raise the per-address limits of the
    registration endpoint and of the time endpoint (§9.2).
+9. Upload the first production APK (signed by hand, §11.15): the default app plan has released nothing
+   yet, so it is released at once (§11.12). TVs are set up from a copy of it, downloaded from the app
+   plan's page (§11.14).
+
+The deploy (§14.6) updates only the containers and `deploy/`'s compose files. The **host-level parts**
+(firewall, WireGuard, the backup script and timer, the `deploy` user, NTP) are set up and changed by
+hand, following the setup guide in `deploy/` (agreed 2026-12-09).
 
 **If the TVs use the company VPN** (§3.3; recommended):
 - The server host joins the VPN as one more network interface. The TV listener is published **only on
@@ -2296,6 +2403,9 @@ Used in the Register dialog and in TV edit.
 - If the stores' traffic reaches the server translated to one address, raise the per-address limits
   (step 8).
 
+**Staging** is set up the same way, as a deployment of its own, with its own CA, hostnames and signing
+key (§14.6).
+
 ---
 
 ## 14. Technology choices
@@ -2305,8 +2415,8 @@ are checked at the start of implementation; if one fails, the named fallback is 
 ### 14.1 Repository and tooling
 - **One repository on GitHub, public** (agreed 2026-12-08; private until then), in the existing working
   copy. Nothing secret is in it or its history: keys, keystores, `.env` files and the secrets folder
-  never are (CI checks it), and deployment details (hostnames, the root CA certificate) live outside it
-  (§14.5):
+  never are (CI checks it), and deployment details (hostnames, the root CA certificate) live in the
+  GitHub environments' settings, not in the repository (§14.5):
 
   | Folder | Contents |
   |---|---|
@@ -2328,27 +2438,51 @@ are checked at the start of implementation; if one fails, the named fallback is 
     which the repository's admins may skip when merging their own (GitHub doesn't let an author approve
     their own pull request; the skip works only for merging, never for a push).
   - Workflows from outside contributors' pull requests run only after an admin approves them.
-- **CI: GitHub Actions** on GitHub's own runners builds and tests all three parts on every push to `dev`
-  and every pull request to `release`, and builds the Docker images. It also checks the repository's
-  rules: text files stored with LF, nothing committed that `.gitignore` excludes.
+  - **Tags** (agreed 2026-12-09): a second ruleset blocks moving and deleting any tag, for everyone;
+    creating one stays allowed, for the release workflow. The deploy fetches `deploy/` at a version's
+    tag, so a moved tag would deploy something else.
+- **CI: GitHub Actions** on GitHub's own runners builds and tests all three parts on every push to `dev`,
+  every pull request to `dev` (Dependabot's and outside contributors'; agreed 2026-12-09) and every
+  pull request to `release`. **No job is skipped by a filter on changed files**, so the ruleset's
+  required checks always report (a check skipped that way never reports and would block the merge);
+  the slow emulator and Playwright tests may still run only on pull requests to `release`, where the
+  ruleset applies (§14.7). **Each new job is added to the required checks.** It also checks the repository's rules: text files stored with LF,
+  nothing committed that `.gitignore` excludes.
 - **Images** are pushed to **GitHub's container registry (GHCR)**, public like the repository (they hold
-  no secrets: the secrets folder is mounted on the host), tagged with the release version. The hosts
-  pull them and never build.
-- **Releases and deployment** (agreed 2026-12-08):
-  - a pull request to `release` (opened or updated) builds images and **deploys them to staging**;
-  - **merging it** gives the release the **next version automatically**, by date (e.g. `2026.12.8-1`,
-    the number counting that day's releases), as a Git tag and image tag, and **deploys it to
-    production**. Production gets the images staging ran, from the same source tree, not a rebuild
-    (impl. §16);
+  no secrets: the secrets folder is mounted on the host), tagged with the commit they were built from,
+  and at a release also with its version. The hosts pull them and never build.
+- **Releases and deployment** (agreed 2026-12-08; two tracks agreed 2026-12-09):
+  - **Two tracks.** The **system** (server, GUI and `deploy/`) is always built and deployed as one,
+    under one version. The **app** (`tv/`) is never deployed by the workflow: an Admin uploads it in
+    the GUI (§11.12).
+  - **A release** is the merge of a pull request from `dev` to `release`. It gets the **next version
+    automatically**, by date (e.g. `2026.12.8-1`, the number counting that day's releases), as a Git
+    tag.
+  - **The system is deployed only when it changed**: the deploy is skipped when everything changed
+    since the last release lies under `tv/`, `docs/` or `poc/`, or in Markdown files. That is a list of
+    what doesn't count, so a mistake in it causes an extra deploy, never a missed one. Otherwise a pull
+    request to `release` (opened or updated) builds the images and **deploys them to staging**, identified by the
+    commit; its merge **deploys the same images to production**, tagged with the version too.
+    Production gets the images staging ran, not a rebuild (impl. §16).
+  - **The app's version** is the release in which `tv/` last changed (§11.12). When `tv/` changed, a
+    pull request builds the **staging APK**, signed in CI with the staging key, and the release builds
+    the **production APK unsigned**, from the release tag, with a **build provenance record** (GitHub's
+    artifact attestation); it is signed by hand (§11.15).
   - deploys go **over SSH** from GitHub's runner (§14.6); rollback is the same deploy, started by hand
     with an earlier version.
-- **Dependabot** proposes updates for Go, npm, Gradle and Docker base images.
-- **No signing secrets on GitHub**: the APK keystore and CA keys never go into repository secrets. CI
-  builds an **unsigned APK**; release APKs are signed by hand on the trusted machine that holds the
-  keystore (§11.15).
-- The server and the TV app have **separate version numbers**. The APK's version code is set by CI from
-  the release tag, so it always increases.
-- The TV hostname, port and root CA certificate are not in the repository (§14.5).
+- **Dependabot** proposes updates for Go, npm, Gradle, Docker base images and **GitHub Actions**. Actions
+  are **pinned to a commit**, not a tag (a tag can be moved, which is how a compromised action leaked
+  CI secrets in 2025); Dependabot moves the pins (agreed 2026-12-09).
+- **No production signing secrets on GitHub**: production's APK keystore and CA keys never go into
+  GitHub. Production APKs are built unsigned by CI and signed by hand on the trusted machine that holds
+  the keystore, after checking CI's provenance record (§11.15). Staging's signing key is in GitHub, in
+  the `staging` environment (agreed 2026-12-09, §14.6).
+- **Version numbers** (agreed 2026-12-09): one date-based numbering, but each track's number changes
+  only when the track does: the system runs the version of the release it was last deployed with; the
+  app is numbered by the release in which `tv/` last changed, with the version code derived from it
+  (e.g. `2026120801`), so it always increases.
+- The TV hostname, port and root CA certificate are not in the repository: they are variables of each
+  GitHub environment, passed to the APK build (§14.5).
 
 ### 14.2 Go server
 | Topic | Choice |
@@ -2357,7 +2491,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 | HTTP routing | Standard library `net/http` (method and path patterns); no web framework |
 | API code | **oapi-codegen**: types and a server interface generated from `api/`; a missing handler fails the build |
 | Database access | **pgx** driver (with `pgxpool`) and **sqlc**: SQL written by hand, checked against the schema at build time, typed Go functions generated. No ORM |
-| Migrations | **goose**: numbered SQL files built into the binary, applied automatically at start-up; forward only (a mistake is fixed by a new migration) |
+| Migrations | **goose**: numbered SQL files built into the binary, applied automatically at start-up; forward only (a mistake is fixed by a new migration). **A released migration is never edited** (agreed 2026-12-09): goose remembers numbers, not contents, so an edit would silently skip production while every fresh database got it; CI checks that the migrations present at the last software release are unchanged |
 | Configuration | One configuration file in the secrets folder (incl. the Entra client credential, §3.7) plus environment variables from Compose |
 | Logging | Standard library `log/slog`, JSON to standard output |
 | TLS | Standard library `crypto/tls`. The TV listener **accepts but doesn't require** a client certificate in the handshake; after the handshake, every endpoint except registration and time requires one and checks its fingerprint against the record (§9.2). Expired certificates and certificates not issued by a trusted TV intermediate fail the handshake; during an intermediate replacement both are trusted |
@@ -2381,7 +2515,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 |---|---|
 | Version | Official `postgres` image, newest major release at implementation start, pinned. Minor updates through the image tag; major upgrades as a planned dump and restore |
 | Name uniqueness | Every name is **normalised to NFC** on save. A **`name_key`** column holds its **full Unicode case folding**, computed in Go (`golang.org/x/text`). The same function serves uniqueness, name search and history name search |
-| Scope rules | Partial unique indexes: franchises `(name_key)`; stores and slots `(franchise_id, name_key)`; TVs `(store_id, name_key) WHERE state IN ('active', 'archived')` |
+| Scope rules | Partial unique indexes: franchises `(name_key)`; stores and slots `(franchise_id, name_key)`; TVs `(store_id, name_key) WHERE state IN ('active', 'archived')`; update plans `(kind, name_key)` |
 | IDs | **UUIDv7**, generated in Go |
 | Times | `timestamptz` |
 | Optimistic locking | A `revision` column; `UPDATE … WHERE id = $1 AND revision = $2`, zero rows = changed by someone else |
@@ -2414,7 +2548,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 | Concurrency (agreed 2026-12-07) | **One owner of the state**: a single coroutine (actor) handles every input in order: SSE events, re-check answers, finished downloads and preparations, timers, screen on/off, the staff screen's actions. Slow work (network, files, Keystore, encoding) runs on other dispatchers and reports back as a message to it; the main thread only draws (§11.1). **A newer instruction cancels an older one**: e.g. a new image cancels the preparation of the previous one still running. The screen swaps only to a fully prepared picture, on the main thread |
 | HTTP | **OkHttp**; hand-written client; **kotlinx.serialization** |
 | SSE | OkHttp's SSE add-on; reconnect, backoff, jitter and heartbeat timeout are our own code |
-| Persisted state | **DataStore** for display info, assignment state, flags, last known server time and the pending request; images, prepared pictures and the APK as files in internal storage. **Every write is atomic** (agreed 2026-12-07): files are written under a temporary name and renamed into place (DataStore does the same), so a crash or power cut leaves the old state or the new one, never a mix. `allowBackup=false` plus extraction rules that exclude everything |
+| Persisted state | **DataStore** for display info, assignment state, flags, last known server time, the newest server certificate date (§9.3) and the pending request; images, prepared pictures and the APK as files in internal storage. **Every write is atomic** (agreed 2026-12-07): files are written under a temporary name and renamed into place (DataStore does the same), so a crash or power cut leaves the old state or the new one, never a mix. `allowBackup=false` plus extraction rules that exclude everything |
 | Image display | Android's own image decoder (no Glide or Coil) draws the picture (rotation, fit with black bars, transparency on black, scaling) into a bitmap at the display size; **MediaCodec** encodes it as a short H.264 clip, saved to a file, and decodes it onto a **SurfaceView** (the hardware video plane), reusing the decoder for a flash-free switch. Normal view instead (the bitmap at the interface's size) where the interface already runs at the display size, and as the fallback (§11.7) |
 | Keys | Android Keystore, EC P-256, signing only, no validity dates; the issued certificate is stored with the key |
 | Certificate request | **Bouncy Castle** PKCS#10 builder, signed by the Keystore key |
@@ -2422,8 +2556,8 @@ are checked at the start of implementation; if one fails, the named fallback is 
 | Server check | A **custom trust manager** implementing §9.3: signatures up to the built-in root, exactly three certificates, the server-intermediate role, **expiry only** against the last known server time, no server certificate older than the newest one accepted; normal hostname check |
 | Foreground service | Type "special use" with the required permission and subtype; started on boot. **To verify** that Android 15's limits on starting foreground services from boot don't cover this type |
 | Screen on/off | Screen-on/off broadcasts registered in the service, plus the activity's visibility |
-| App update | Android's **PackageInstaller** sessions marked "no user action required" (silent on Android 12+); where Android insists, OK on the remote opens the system confirmation (§11.12) |
-| Builds per deployment | TV hostname, port and root CA certificate come from a **deployment file outside the repository**, passed to the build; the build date is built in as the initial last known server time; the package name is fixed |
+| App update | Android's **PackageInstaller** sessions marked "no user action required" (silent on Android 12+); where Android insists, OK on the remote opens the system confirmation (§11.12). Before installing, the APK's hash and **package name** are checked: only its own is installed (§9.14) |
+| Builds per deployment | TV hostname, port and root CA certificate come from the **GitHub environment's variables** (agreed 2026-12-09), passed to the build; the build date is built in as the initial last known server time. The package name is fixed per deployment: production's never changes; **staging** builds have their own, the label "Online TV Menu STAGING" and the on-screen marker (§11.7) |
 
 ### 14.6 Deployment
 | Container | Image | Health check |
@@ -2438,20 +2572,42 @@ are checked at the start of implementation; if one fails, the named fallback is 
   the container doesn't request new certificates and run into Let's Encrypt's rate limits.
 - **Secrets folder**: owned by the server's non-root user, mode 700, mounted only into `server`; not
   read-only, because the server appends to the certificate journal.
-- **Updating** (agreed 2026-12-08; §14.1 for when): the workflow connects to the host over **SSH** with
-  that environment's key and runs the **deploy script**, which sets the version in `.env`, runs `docker
-  compose pull` and `docker compose up -d`, and waits until the server's health endpoint reports the new
-  version. Migrations run at server start.
+- **Updating** (agreed 2026-12-08 and 2026-12-09; §14.1 for when): the workflow connects to the host
+  over **SSH** with that environment's key and runs the **deploy script**. It accepts nothing but a
+  **version or a commit ID** (staging deploys pull requests, which have no version yet), and:
+  - fetches `deploy/` at that commit from the public repository, so a changed compose file reaches the
+    host with the deploy;
+  - sets the image tag and the version the server reports in `.env`: the server reads its version from
+    the environment, not from its build, so production can run the images staging ran;
+  - runs `docker compose pull` and `docker compose up -d`, and waits until the server's health endpoint
+    reports that version. Migrations run at server start.
   - On the host the key may run **only the deploy script** (a forced command in `authorized_keys`, no
-    shell, no forwarding), for a separate `deploy` user. The script accepts nothing but a version
-    number.
+    shell, no forwarding), for a separate `deploy` user.
   - Each key and the host's own SSH key (pinned, so the runner can't be led to another host) are kept as
     secrets of a GitHub **environment**: `staging` and `production`. GitHub gives no secrets to pull
-    requests from forks, so only the repository's own pull requests deploy.
+    requests from forks, so only the repository's own pull requests deploy. The `production`
+    environment accepts only the `release` branch, so a workflow changed in a pull request can't reach
+    its secrets (agreed 2026-12-09).
   - The host's SSH port must be reachable from GitHub's runners, whose addresses change: in practice
     from the internet (key-only sign-in). On-premise behind NAT this needs a port forward.
 - **Host**: Linux with Docker Engine and the Compose plugin; NTP through chrony or systemd-timesyncd
   (§13.3); the firewall allows only 443, 8443 and SSH (8443 only from the VPN if the TVs use it, §13.5).
+- **Staging** (agreed 2026-12-09): a deployment of its own, set up like production (§13.5):
+  - its own host, GUI and TV hostnames, and deploy key;
+  - its own **private CA** (root, server intermediate, TV intermediate, server certificate). Its root and
+    server intermediate keys are kept on the developer's own machine, never on GitHub or the staging
+    host: they protect only test TVs, so the offline ceremony isn't needed, but the staging server
+    mustn't be able to leak them;
+  - its own **APK signing key**, in the `staging` environment, and its own **package name**, so neither
+    server accepts the other's APKs and a staging app can never replace the production one (§9.14).
+    Staging builds are labelled "Online TV Menu STAGING" and show a marker on screen (§11.7);
+  - sign-in through the **same Entra registration**, with one more redirect address and **its own
+    client secret** (agreed 2026-12-09): a leak is fixed by deleting it, without touching production's;
+  - **test data only**, never a copy of production (it would hold the TV intermediate key and staff
+    names). The data is **disposable**: when a pull request's migration changes after staging applied
+    it, staging's database is reset (setup guide; agreed 2026-12-09);
+  - **test TVs only**. A test TV that moves to production use gets the staging app uninstalled first,
+    or better, a factory reset.
 - **Backup tool and destination**: open → O12.
 
 ### 14.7 Testing
@@ -2463,15 +2619,15 @@ are checked at the start of implementation; if one fails, the named fallback is 
 | Server | Time | An injectable clock and Go's `testing/synctest`: expiry, renewal from day 90, request expiry, the offline rule, connection-gap causes, heartbeats, and update plan releases (recurring and one-off; catching up after an outage: a one-off plan whose time passed while the server was down fires once at start-up, missed recurring times count as one) run in milliseconds |
 | Server | Sign-in | A small fake OpenID provider; only the issuer address in the configuration differs, no test-only code path |
 | All | TV simulator | **`tvsim`** (Go) speaks the real TV protocol (key, registration, SSE, re-check, conditional downloads, reports). Used for GUI development and demos without TVs, **load tests** (~300 TVs, reconnect after a server restart) and protocol checks (it shares only the API definition with the server) |
-| TV app | Unit (PC) | The state machine (every start-up row of §11.5), backoff and jitter, and the **trust manager** against test certificates from the CA tool (valid, wrong role, four certificates, expired, "not before" in the future = must pass, older than the newest accepted = must fail, also after a wipe) |
+| TV app | Unit (PC) | The state machine (every start-up row of §11.5), backoff and jitter, the install check (hash, own package name only), and the **trust manager** against test certificates from the CA tool (valid, wrong role, four certificates, expired, "not before" in the future = must pass, older than the newest accepted = must fail, also after a wipe) |
 | TV app | Emulator (CI) | Keystore key generation, certificate request, mutual TLS against a test server; Android TV emulators at API 30 and the latest API |
-| TV app | Real TVs | A **manual checklist per release** on the TV models in use: start on boot, standby and wake, the 15-minute return, update install, permissions, the brand's auto power-off, the display path (video layer at the panel's resolution, preparation time, flash-free switch, the picture shown at once after a restart), whether standby stops the app, launcher mode (the menu back after a wake, the Home key, the home app selection opening by itself after registration), the staff screen (long press of OK, its pending actions after a dismissed dialog, upright with matching arrow keys on a rotated TV, "home app: yes" in the GUI right after Set as home app), reconnecting when the network returns |
+| TV app | Real TVs | A **manual checklist per release** on the TV models in use: start on boot, standby and wake, the 15-minute return, update install, permissions, the brand's auto power-off, the display path (video layer at the panel's resolution, preparation time, flash-free switch, the picture shown at once after a restart), whether standby stops the app, launcher mode (the menu back after a wake, the Home key, the home app selection opening by itself right after registration, then the installation once back in the app, nothing opening by itself after 10 minutes or an app restart), the staff screen (long press of OK, its pending actions after a dismissed dialog, upright with matching arrow keys on a rotated TV, "home app: yes" in the GUI right after Set as home app), reconnecting when the network returns |
 | GUI | Components | **Vitest** with React Testing Library: orientation picker, slot-picker mismatch warning, delete-button rules, message codes |
 | GUI | End to end | **Playwright** against the full stack in Docker Compose, with the fake sign-in provider and `tvsim` as TVs |
 | GUI, TV app | Translations | CI checks that every key and every server message code exists in English, Russian and Kyrgyz |
 
-- On GitHub Actions: unit and database tests on every push; emulator and Playwright tests on pull
-  requests and `main`.
+- On GitHub Actions, whenever CI runs (§14.1): unit and database tests every time; emulator and
+  Playwright tests on pull requests to `release`.
 
 ---
 
@@ -2517,7 +2673,10 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | Thumbnails | History thumbnails only | One per uploaded file, made at upload; used for history entries and as GUI previews |
 | Menu scheduling | Rejected: one fixed set per slot, changed by hand; then briefly (O13) a scheduled time per change | **Menu update plans** (2026-12-05): franchises must have one (the default menu plan, "at once" to begin with), slots may; TVs have none (their slot changes take effect at once); changes go live at the plan's time, held on the server (§5.11, §6.8) |
 | Installing app updates | "Update available" note; Android's dialog only when someone presses OK; then briefly (O14) a nightly install window opened by the server, with the APK downloaded ahead | Installed automatically as soon as downloaded and verified; released to each TV at once or at its **app update plan's** time, nothing ahead (2026-12-05). Silent on Android 12+ once the app installed the version it replaces (seen on the sample in P1); the note and OK remain only where Android insists on a confirmation |
-| Changes without a plan | Instant (2026-12-05, first proposal) | Franchises always have a menu plan; "at once" is a schedule, and the default plan starts with it |
+| Changes without a plan | Instant (2026-12-05, first proposal) | Franchises always have a menu plan; "at once" is a schedule like any other |
+| Default plans' starting schedule | At once (2026-12-05) | Every day at 21:00 UTC (03:00 in Bishkek), both kinds; Admins change it as needed (2026-12-09) |
+| Releasing an app version at once | Never: a version waited for its plan's time (2026-12-05) | Release now on an app plan (Admins), and an upload while a plan has released nothing yet (2026-12-09) |
+| The app sideloaded at setup | Any copy of the APK | A copy an Admin downloads from the app plan's page: the version released on it, which the server always has (2026-12-09) |
 | App plans on TVs | Optional; without one, updates at once (2026-12-05) | Required, with a default app plan that works like the default menu plan (same day) |
 | Plan times | Entered and run in the deployment's time zone | Entered in the viewer's local time zone, stored in UTC, executed at that UTC moment, shown in each viewer's local time zone; no deployment time zone (2026-12-05) |
 | Release times and the network maintenance | Release times had to avoid the stores' nightly network reboot (about 04:00) | No rule in the spec: users are asked verbally to avoid the maintenance time (which may shift); the design must hold up in an unstable network anyway, a hard requirement (§1.4, 2026-12-05) |
@@ -2530,12 +2689,21 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | Download jitter | 0–60 s only after "image changed" and "placeholder changed"; the downloads after a reconnect's re-check at once | 0–60 s before every download that follows a re-check while a picture is on screen, so reconnecting crowds spread out too; at once with nothing to show, and after "assignment changed" or "TV un-archived" (2026-12-08) |
 | Reports between reconnects | Only with the re-checks on reconnect and after events; optionally on Android's display-change notice | Also an extra re-check when the app's screen comes back to the front, after its own display path switch, when an update starts waiting, and on a display change (2026-12-08) |
 | Screen-state reports | Only when Android signals a change; a report lost as the Wi-Fi dropped in standby stayed lost | Also with every re-check, with the time since boot, since the app started and since the last screen change; the server works out every connection gap's cause and the screen-on time without a connection (2026-12-08) |
-| A placeholder set's first image | Went live per the franchise's menu plan, like every placeholder change | At once while no set of that orientation is live, like a new slot's first image (2026-12-08) |
+| A placeholder set's first image | Went live per the franchise's menu plan, like every placeholder change; then (2026-12-08) at once only for the upload that creates a set | At once whenever a change brings a set back while no set of that orientation is live: the creating upload, or a rollback restoring a removed set, like a new slot's first image (2026-12-08, spec review) |
+| App release times | Set outside opening hours, to keep the 20 s without a menu away from customers; then (2026-12-08) while the TVs are on but the store is quiet | The TVs are switched off at night; a nightly release (the default plans' start) installs at the morning switch-on, within 10 minutes, usually before or around opening (2026-12-09) |
+| Dashboard offline list | All offline TVs: name, store, franchise, offline duration | Active TVs only, with the last screen state reported before going offline; those that went offline with the screen on listed first (2026-12-08) |
 | Archived TVs | Frozen, with Replace certificate as the only exception | Switching launcher mode off is a second exception, so the Admins' fallback always works (2026-12-08) |
 | A leaked TV intermediate | Replace it; the TVs re-register | No emergency: replaced with the normal overlap, since its certificates are never on record and it can't pose as the server; distrusting it at once would cut off every TV (2026-12-08) |
 | Repository | Private on GitHub; direct commits to `main`, no branch protection | Public; `dev` for direct commits, `release` only through pull requests, enforced by a ruleset (2026-12-08) |
-| Releases and deployment | A release tag pushed by hand; on the host, set the version and pull by hand | A pull request to `release` deploys to staging; its merge gets the next date-based version automatically and deploys to production; deploys over SSH to a forced deploy script (2026-12-08) |
-| Choosing the app as home app | O16 open: (a) a setup step only, or (b) the app asking whenever its screen is shown; then, earlier on 2026-12-08: never asked by itself | The home app selection opens by itself once, right after registration, when launcher mode is on (after the installation and restart that follow registration); otherwise only through the staff screen's Set as home app (2026-12-08) |
+| Releases and deployment | A release tag pushed by hand; on the host, set the version and pull by hand; then (2026-12-08) every release built and deployed everything under one version | Two tracks (2026-12-09): the **system** (server, GUI, `deploy/`) is deployed as one, only when it changed: a pull request to `release` deploys it to staging, its merge (the next date-based version, automatically) to production; the **app** is never deployed, an Admin uploads it. Deploys over SSH to a forced deploy script that takes a version or commit ID and fetches `deploy/` at that commit (2026-12-08, 2026-12-09) |
+| Version numbers | Separate numbers for server and app, yet the APK's version code from the repository's release tag (a contradiction found in the spec review of 2026-12-08) | One date-based numbering; each track's number changes only when the track does; the app's is the release in which `tv/` last changed (2026-12-09) |
+| Production APKs | Built and signed by hand from a deployment file outside the repository | CI builds them unsigned from the release tag, with the deployment values from the GitHub environment, and a build provenance record; signed by hand after checking it (2026-12-09) |
+| Staging | Not planned (plan Q3: no staging host); then (2026-12-08) named in the release flow without a definition | A deployment of its own: own host, hostnames, CA, signing key (in GitHub) and package name, a STAGING marker, the same Entra registration, test data and test TVs only (2026-12-09) |
+| CI triggers | Pushes to `dev` and pull requests to `release` | Also pull requests to `dev` (Dependabot, outside contributors); no job skipped by filters on changed files; `production` accepts only the `release` branch; actions pinned to commits; tags can't be moved or deleted (2026-12-09) |
+| What an app plan has released | Worked out from its schedule and the upload times | Recorded per plan as it happens; a new plan starts where the default app plan is; every release logged (2026-12-09) |
+| Reinstall right after registration | The TV reinstalls the version it runs, served by the APK download (which serves the released version) | Only if the server has the TV's own version, which it then serves; otherwise skipped (2026-12-09) |
+| Choosing the app as home app | O16 open: (a) a setup step only, or (b) the app asking whenever its screen is shown; then, earlier on 2026-12-08: never asked by itself | The home app selection opens by itself once, right after registration, when launcher mode is on; otherwise only through the staff screen's Set as home app (2026-12-08) |
+| Order of the setup screens after registration | The installation (update or reinstall) first, then, after its restart, the home app selection (2026-12-08); that needed a stored marker to survive the restart | The home app selection first, then the installation once the app's screen is back in front, both in one app run within a **10-minute setup window**; nothing stored. The reinstall is skipped when Android already lists the app as its own installer (2026-12-09) |
 
 ### 15.2 Rejected alternatives
 Don't propose these again without a new reason.
@@ -2554,9 +2722,16 @@ Don't propose these again without a new reason.
 | Deploying through a self-hosted GitHub runner on the hosts | In a public repository, a fork's pull request can change the workflow to run on that runner, which has Docker (root) on the host; one mistaken approval would hand it over (2026-12-08) |
 | Hosts pulling their own updates (a timer watching a channel tag) | Safe and needs no inbound access, but SSH was preferred for the deploy log in GitHub and no delay (2026-12-08) |
 | Staying private with GitHub Pro (for the ruleset) | Going public costs nothing, also gives free CI minutes, and nothing secret is in the repository (2026-12-08) |
+| Image tags from each part's file contents, deploying server and GUI separately | A missed input in the hand-kept lists means a change silently isn't deployed; server and GUI could drift apart; the health check and rollback get complicated. The two-track release keeps them together (2026-12-09) |
+| Byte-identical builds, so an unchanged image changes nothing on the host | Depends on reproducible Docker builds (timestamps); when that breaks, nobody notices (2026-12-09) |
+| A separate release track per part (server, GUI, app) | Three workflows and a compatibility record between server and GUI versions (2026-12-09) |
+| Signing production APKs in CI with the key in GitHub | The key can never be replaced: a leak means reinstalling and re-registering every TV by hand, and with GUI admin access or the server TLS key someone could run their own code on every TV. CI runs much third-party code. It would save one command, since the upload stays manual (2026-12-09) |
+| Signing production APKs through a cloud key vault (key imported into Azure Key Vault's HSM, CI signing through it) | The key can't be copied out, but the workflow can still get any APK signed, which can never be revoked; a second copy of the key; cost and set-up. Only worth it if app releases become frequent (2026-12-09) |
 | A leaked server TLS key: accepting the risk (O17 a) | A copy would pass the TVs' checks for up to 2 years; the check on the TV is small (§9.3, 2026-12-08) |
 | A leaked server TLS key: a shorter server certificate lifetime (O17 c) | Only shrinks the window, at the price of a manual ceremony with the offline intermediate every few months (2026-12-08) |
 | Holding or cancelling an app version that waits for its release | A newer upload overtakes it; enough at this scale (§11.12, 2026-12-08) |
+| A pilot app plan out of the box (a few TVs updated first) | Testing happens on staging; Admins set up plans by hand when needed (2026-12-09) |
+| A "Download the app" button on the Pending registrations page | Clutter, and a TV only appears there once it already runs the app; an Admin gives the setup person a copy instead (2026-12-09) |
 | The app asking Android for the home role by itself (O16 option b: whenever its screen is shown, until chosen) | A system dialog would pop up over the menu in front of customers, often when nobody is at the TV to answer it; the staff screen's Set as home app, the "Setup unfinished" note and Needs attention instead. The selection opens by itself only once, right after registration, when someone is at the TV (§11.3, 2026-12-08) |
 | `SERIALIZABLE` isolation with automatic retry, for checks across rows | Simpler to reason about, but conflicts surface as retries under load; explicit row locks instead (§14.3, 2026-12-07) |
 | Automatically revoking the old record when the same Android ID registers again | A forged request plus a careless approval would knock out a real TV |
@@ -2606,9 +2781,11 @@ Repository layout, tooling, CI, migrations, libraries, thumbnail format, file na
 health checks, translation libraries and where the Entra credential is kept were decided in §14.
 Still open for the implementation stage:
 - Physical database schema.
-- Release mechanics (§14.1, §14.6): how production gets exactly the images staging ran (e.g. tagged by
-  the source tree, which a merge keeps), the deploy script, how long the deploy waits for the health
-  endpoint, and how far back a rollback may go once migrations have run.
+- Release mechanics (§14.1, §14.6): how the merge finds the images its pull request's last commit built
+  (the merge keeps the source tree); how the change check compares with the last release; the deploy
+  script; how long the deploy waits for the health endpoint; how far back a rollback may go once
+  migrations have run; how staging APKs are numbered (they are built before a version exists, e.g. from
+  the workflow's run number, which always increases).
 - History: resolving ids (a LEFT JOIN per `entity_type`, or a second lookup query); an optional
   structured `details` field; how current user names are known (e.g. a table of users seen at sign-in).
 - API design (in the OpenAPI files, §14.1): paths, payloads, SSE event names, error codes, versioning
@@ -2620,10 +2797,10 @@ Still open for the implementation stage:
 - Dead-connection timeouts: the TV's (about 75 s without a heartbeat, as in the PoC, §10.2) and the
   server's HTTP/2 ping interval and answer timeout (§14.2).
 - How long connection gaps are kept (at least a week, §10.7).
-- The deployment file's format for TV app builds (§14.5).
+- How the GitHub environment's variables are passed to the TV app build (§14.5).
 - Rate limiting and stream caps (implementation of the agreed limits).
-- A `.gitattributes` file to pin line endings (the working copy is on Windows).
 - Whether GUI pages other than the Dashboard update live (only the Dashboard is specified).
+- Where the staging marker sits on the TV's screen (§11.7).
 - Prepared pictures (§11.7): encoder settings (frame rate, bitrate, compression cap, number of refining
   frames), the file format, and padding for sizes an encoder refuses (e.g. 1366 wide).
 
@@ -2662,7 +2839,8 @@ O16 (how a TV in launcher mode gets chosen as the home app), opened on 2026-12-0
 itself, once (someone is at the TV then); otherwise it never asks by itself, and someone uses the staff
 screen's **Set as home app**, prompted by the "Setup unfinished" note and Needs attention (§11.3,
 §11.14). Option (b), the app asking Android for the home role whenever its screen is shown, was
-rejected (§15.2).
+rejected (§15.2). On 2026-12-09 the selection moved before the installation right after registration
+(§11.12, §15.1).
 
 O15 (how the TVs reach the server: the public TV port or the company VPN), opened on 2026-12-06, was
 closed on 2026-12-08 as **not a design question**: the app, the server and the certificates are the

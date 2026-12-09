@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Draft for review (2026-12-04), updated with the answers to Q1–Q7 (§6) and with the spec's additions of 2026-12-05 (update plans, video-layer display, unstable networks). All PoCs done (P1, P2, P3 on 2026-12-08; P5 on 2026-12-05; P4 dropped); M0 done (2026-12-08); M1 next. 2026-12-06: the store networks are the user's own, P4 dropped (SPEC §3.3). 2026-12-08: SPEC O15 and O17 closed. |
+| **Status** | Draft for review (2026-12-04), updated with the answers to Q1–Q7 (§6) and with the spec's additions of 2026-12-05 (update plans, video-layer display, unstable networks). All PoCs done (P1, P2, P3 on 2026-12-08; P5 on 2026-12-05; P4 dropped); M0 done (2026-12-08); M1 next. 2026-12-06: the store networks are the user's own, P4 dropped (SPEC §3.3). 2026-12-08: SPEC O15 and O17 closed. 2026-12-09: spec review recorded (staging, two release tracks, app plan releases). |
 | **Behaviour** | `docs/SPEC.md` is the only full record; `CLAUDE.md` is the working guide. This plan changes no decision in them. Where it needs one, it asks (§6). |
 | **Technology** | As agreed in SPEC §14. |
 
@@ -373,8 +373,13 @@ tests" are the table-driven tests built from SPEC §6.7.
   direct push to `release` is refused.
 - **T0.3** A GitHub Actions workflow skeleton (`.github/workflows/ci.yml`) on pushes to `dev` and pull
   requests to `release`: text files stored with LF, nothing committed that `.gitignore` excludes. Each
-  part adds its job when it appears. Done: first run passed 2026-12-08.
+  part adds its job when it appears. Done: first run passed 2026-12-08. Revised 2026-12-09 (SPEC §14.1):
+  also on pull requests to `dev` (Dependabot, outside contributors); every job runs every time, and
+  each new job is added to the ruleset's required checks. `ci.yml` changed the same day.
 - **T0.4** `poc/README.md` with the PoC rules (§3). Done.
+- **T0.5** Supply chain (SPEC §14.1): `.github/dependabot.yml` (GitHub Actions to begin with; each part
+  adds its ecosystem when it appears), actions pinned to commits, and a tag ruleset (no moving or
+  deleting tags). Done 2026-12-09; the ruleset was tested with a probe tag.
 
 **Acceptance**
 - The repository is on GitHub and CI passes. **Met** 2026-12-08.
@@ -387,7 +392,8 @@ tests" are the table-driven tests built from SPEC §6.7.
   certificate). Health endpoints and the `healthcheck` subcommand. Test: admin routes don't exist on the
   TV listener and vice versa.
 - **T1.3** PostgreSQL: pgxpool, goose migrations embedded and applied at start-up, sqlc wired up, and a
-  testcontainers helper.
+  testcontainers helper. A CI check that the migrations present at the last software release are
+  unchanged (SPEC §14.2).
 - **T1.4** `api/admin.yaml` (first: health) with oapi-codegen. CI fails if generated code is out of date.
 - **T1.5** Dockerfile (distroless, non-root); a development `docker-compose.yml` with server and db,
   health checks and log settings.
@@ -473,10 +479,11 @@ tests" are the table-driven tests built from SPEC §6.7.
 - **T5.7** Menu update plans (SPEC §5.11, §6.8):
   - the plan entity: name unique per kind, schedule (at once; one-off in the future; recurring with at
     least one weekday and one time), entered in the viewer's time zone, stored and executed in UTC; the
-    default menu plan (at once or recurring only, never deleted); plans on franchises (required) and
+    default menu plan (starting as every day at 21:00 UTC; at once or recurring only, never deleted); plans on franchises (required) and
     slots (optional); TVs have none;
-  - live and pending versions of slots and placeholder sets (a new slot's first image, and the upload
-    that creates a placeholder set while none of that orientation is live, go live at once); a plan as
+  - live and pending versions of slots and placeholder sets (a new slot's first image, and a change
+    that brings a placeholder set back while none of that orientation is live, i.e. the creating upload
+    or a rollback restoring a removed set, go live at once); a plan as
     an internal event, inheritance worked out when it fires; all releases due at the same moment in one transaction, events after it;
   - the release job: every minute, catching up at start-up, a one-off plan that fired during an outage
     fires once; one-off plans deleted after running, their users moved to the default plan;
@@ -597,8 +604,9 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
   change, SPEC §10.7). Launcher mode (SPEC §11.3): the home entry point following the persisted
   launcher mode at every start and display info change (off without display info, so every wipe
   switches it off), the home app report; the home app selection opened by itself once right after
-  registration when launcher mode is on (after the installation and restart that follow
-  registration), otherwise never by itself. The staff screen (SPEC §11.7): long press of OK, Back or 30 s
+  registration when launcher mode is on, before the installation that follows registration (T10.4),
+  otherwise never by itself; the setup window (SPEC §11.12): in memory only, closed by the
+  installation starting, 10 minutes or any app restart. The staff screen (SPEC §11.7): long press of OK, Back or 30 s
   closes it; Install update, Set as home app (the home-role dialog where the TV has one, otherwise the
   home app settings), the read-only status, TV settings; drawn upright for the TV's rotation with the
   arrow keys following the drawn screen; the "Setup unfinished" note.
@@ -606,11 +614,18 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
   sluggish"): a main-thread watchdog like the PoC's logs every stall over 0.5 s in test builds. Built from P2.
 - **T9.7** Renewal and expiry by server time; revocation; "unknown".
 - **T9.8** Manual checklist (SPEC §14.7) on every TV model.
+- **T9.9** Staging (SPEC §14.6), needed for the week-long store run below: its own host, hostnames and
+  private CA (root and server intermediate keys on your machine), one more redirect address and its
+  own client secret in the Entra registration, disposable test data (with a reset procedure);
+  deployed by hand with Docker Compose until T12.2's workflow exists. The staging app build: its own
+  package name, the label "Online TV Menu STAGING" and the on-screen marker (SPEC §11.7), signed
+  with the staging key. **The setup guide's first version** is written while doing this (SPEC §13.5),
+  so setting up staging is its first test; T12.3 finishes it for production.
 
 **Acceptance**
 - The JVM and emulator tests pass in CI.
 - The manual checklist passes on every model.
-- Every TV model runs for a week **in a store**, all at the same time, against a staging server over
+- Every TV model runs for a week **in a store**, all at the same time, against staging (T9.9) over
   the route production will use (the public TV port or the company VPN, SPEC §3.3), without
   intervention, through the nightly maintenance, switched on and off as the store does. Measured by
   the server's connection gaps (SPEC §10.7):
@@ -633,17 +648,27 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - **T10.2** APK upload: package name, signing key, higher version, ≤ 200 MB; history entry; event.
 - **T10.3** GUI App updates page (versions, TV counts).
 - **T10.4** TV: APK download with jitter and hash check (a dropped download is retried, never installed
-  half-done), automatic silent installation as soon as it is verified, restart after the update; the
+  half-done), only an APK with the app's own package name installed (SPEC §9.14), automatic silent
+  installation as soon as it is verified, restart after the update; the
   "Update available" note and OK only where Android insists on a confirmation, and the staff screen's
   Install update after a dismissed dialog; the waiting update reported (a re-check as soon as it starts
   waiting). Right after
-  registration (SPEC §11.12): the available update downloaded and installed at once, or else a one-time
-  reinstall; Android's dialog opens by itself; with launcher mode on, the home app selection follows
-  after the restart (T9.6).
+  registration (SPEC §11.12): the available update downloaded at once, or else a one-time reinstall of
+  the TV's own version if the server has it ("own version available" in the re-check, the APK endpoint
+  serving that version) and Android doesn't already list the app as its own installer
+  (`getInstallSourceInfo`), skipped otherwise; installed once the app's screen is back in front (with
+  launcher mode on, after the home app selection, T9.6), within the setup window; Android's dialog
+  opens by itself.
 - **T10.6** App update plans (SPEC §11.12, §6.8):
-  - admin-only plans with the default app plan, required on every TV; set in the Register dialog, TV
-    edit, and for several TVs at once from the TV list; an app plan column and filter in the TV list;
-  - a version uploaded at time U is released on a plan at its first release time after U; a TV joining
+  - admin-only plans with the default app plan (starting as every day at 21:00 UTC), required on every
+    TV; set in the Register dialog, TV edit, and for several TVs at once from the TV list; an app plan
+    column and filter in the TV list;
+  - released at once, whatever the schedule: an upload while a plan has released nothing yet, and
+    Release now (Admins); the plan's page lists its released versions and offers the released one for
+    download, to set TVs up with (SPEC §11.12, §12.15);
+  - a version uploaded at time U is released on a plan at its first release time after U; each plan
+    records what it releases and when (SPEC §5.11), a new plan starting where the default app plan is;
+    every release logged as `released` on the plan; the time a TV joined its plan kept; a TV joining
     a plan later gets the versions already released on it at once ("app update available" on every
     operation that changes a TV's latest released version: plan change, deletion with a replacement,
     a one-off plan's TVs moved to the default plan, schedule edited to "at once"); one-off app plans
@@ -652,8 +677,10 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
   - the latest version released per TV, the re-check's "update available: yes / no" (the server
     compares with the reported version), the release job sending "app update available";
   - GUI: the App plans tab of the Update plans page (Admins only); release counts on the App updates
-    page; Needs attention counted from the release, active TVs only.
-- **T10.5** Release checklist for hand signing (R10).
+    page; Needs attention counted from the later of the release and the TV joining its plan, active
+    TVs only.
+- **T10.5** Release checklist for hand signing (R10): download CI's unsigned production APK, check it
+  with `gh attestation verify`, sign it on the offline machine, upload it (SPEC §11.15).
 
 **Acceptance**
 - An update from version n to n+1 installs on every TV model.
@@ -673,16 +700,26 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 
 ### M12 — Production deployment
 - **T12.1** Caddy image with the GUI; Caddyfile (TLS-ALPN, HSTS, CSP, `/api` proxy); the Caddy data mount.
-- **T12.2** Release workflow (SPEC §14.1, §14.6): a pull request to `release` → images in GHCR → deployed
-  to staging; its merge → the next date-based version as Git tag and image tag → the same images
-  deployed to production. Deploys over SSH to the forced deploy script, waiting for the health
-  endpoint to report the version; a manual run deploys an earlier version (rollback). The production
-  `docker-compose.yml` with `.env`; the GitHub environments `staging` and `production` with their keys.
-- **T12.3** Setup guide (SPEC §13.5) and the offline CA ceremony with `cmd/ca`; with the VPN variant
+- **T12.2** Release workflow (SPEC §14.1, §14.6), two tracks:
+  - the system (server, GUI, `deploy/`), only when it changed since the last release (skipped when
+    everything changed lies under `tv/`, `docs/`, `poc/` or in Markdown files): a pull request to
+    `release` → images in GHCR tagged with the commit → deployed to staging; its merge → the next
+    date-based version as Git tag → the same images, also tagged with the version, deployed to
+    production;
+  - the deploy script over SSH (forced command): takes a version or a commit ID, fetches `deploy/` at
+    that commit, sets the image tag and the server's version in `.env`, waits for the health endpoint
+    to report it; a manual run deploys an earlier version (rollback);
+  - the app, when `tv/` changed: the staging APK signed with the staging key; the production APK
+    unsigned from the release tag, with a build provenance record;
+  - the GitHub environments `staging` and `production` with their keys and deployment values;
+    `production` accepts only the `release` branch.
+- **T12.3** The setup guide (SPEC §13.5), begun in T9.9, finished for production: the host-level parts
+  the deploy doesn't touch (firewall, WireGuard, backup script and timer, the `deploy` user, NTP), the
+  first APK upload, and the offline CA ceremony with `cmd/ca`; with the VPN variant
   if the deployment uses it (SPEC §3.3, §13.5: the TV port on the VPN interface only, start order or
   `DOCKER-USER` rule, MSS clamping, which DNS the TVs ask).
 - **T12.4** Backups per O12 (needs your decision); a restore test.
-- **T12.5** Staging installation; load test with 300 `tvsim` TVs against it, also with connections
+- **T12.5** Load test with 300 `tvsim` TVs against staging (set up in T9.9), also with connections
   dropped at random and with all TVs losing the network at once and returning (as after the nightly
   maintenance).
 
@@ -728,7 +765,7 @@ P1.1 was done first (2026-12-04); P0 then runs with P1.2.
 |---|---|---|---|
 | Q1 | Entra ID P1 or P2? | **P1** | R6 resolved; SPEC §4.1 |
 | Q2 | TV models? | **Chinese off-brand TVs; a sample is available** | P0 added; R1 and R4 more likely; R11 added; SPEC §1.3 |
-| Q3 | Staging host and a store for the field test? | **No** | P4 deferred; P3 runs locally. Changed 2026-12-06: the store networks are your own, R5 resolved, P4 dropped (M9's week-long run moves into a store) |
+| Q3 | Staging host and a store for the field test? | **No** | P4 deferred; P3 runs locally. Changed 2026-12-06: the store networks are your own, R5 resolved, P4 dropped (M9's week-long run moves into a store). **Revised 2026-12-09**: staging is a deployment of its own (SPEC §14.6), set up in T9.9 before M9's store run |
 | Q4 | Russian and Kyrgyz texts? | **Claude drafts, a native speaker reviews** | SPEC §11.13 |
 | Q5 | Slim `CLAUDE.md`? | **Yes** | Done: `CLAUDE.md` is a working guide; SPEC is the only full record |
 | Q7 | Defaults in §1.3? | **Yes** | Recorded in SPEC §1.3, §5.1, §9.2, §12.1 |

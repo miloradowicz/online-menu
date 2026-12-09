@@ -24,8 +24,9 @@ Folders are created when the first task needs them.
 
 ## Branches
 - `dev`: development, the default branch.
-- `release`: changed only through pull requests from `dev`. A pull request deploys to staging; its merge
-  is released under the next date-based version and deployed to production (spec §14.1).
+- `release`: changed only through pull requests from `dev`. A merge is released under the next
+  date-based version. When the server, GUI or deployment files changed, the pull request deploys them to
+  staging and its merge to production; the TV app is released by uploading its APK (spec §14.1).
 
 ## Status
 Design complete; implementation is starting (see the plan).

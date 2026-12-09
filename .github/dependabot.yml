@@ -1,0 +1,9 @@
+# Dependabot (SPEC §14.1; IMPLEMENTATION_PLAN.md T0.5). Pull requests go to the default branch, dev,
+# where CI runs on them. Each part adds its own ecosystem when it is created: gomod (server/),
+# npm (web/), gradle (tv/), docker (the Dockerfiles).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
