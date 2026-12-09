@@ -1,0 +1,13 @@
+# oapi-codegen settings for the admin API (see generate.go).
+package: adminapi
+output: adminapi.gen.go
+generate:
+  models: true
+  std-http-server: true   # the standard library's net/http
+  strict-server: true     # typed requests and answers; a missing handler fails the build
+compatibility:
+  always-prefix-enum-values: true   # HealthStatusOk, not Ok: many enums will share values
+output-options:
+  skip-prune: true                  # the shared schemas (Error, EntityRef) exist before an endpoint uses them
+  name-normalizer: ToCamelCaseWithInitialisms   # Go's initialisms: ID, URL
+  prefer-skip-optional-pointer-on-container-types: true   # an optional list is a nil slice, not a pointer

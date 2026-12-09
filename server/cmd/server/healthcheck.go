@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/miloradowicz/online-tv-menu/server/internal/adminapi"
 	"github.com/miloradowicz/online-tv-menu/server/internal/config"
 	"github.com/miloradowicz/online-tv-menu/server/internal/pki"
 )
@@ -36,11 +37,11 @@ func healthcheck(ctx context.Context, cfg config.Config, stdout io.Writer) error
 		return fmt.Errorf("admin listener: %w", err)
 	}
 	defer resp.Body.Close()
-	var h health
+	var h adminapi.Health
 	if err := json.UnmarshalRead(resp.Body, &h); err != nil {
 		return fmt.Errorf("admin listener: health answer: %w", err)
 	}
-	if resp.StatusCode != http.StatusOK || h.Status != "ok" {
+	if resp.StatusCode != http.StatusOK || h.Status != adminapi.HealthStatusOk {
 		return fmt.Errorf("admin listener: health is %d %q, failing: %v", resp.StatusCode, h.Status, h.Failing)
 	}
 

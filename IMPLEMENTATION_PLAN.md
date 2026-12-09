@@ -407,6 +407,12 @@ tests" are the table-driven tests built from SPEC §6.7.
   M2 and M3, reviewed first); `/health` answers 503 `failing: ["database"]` while the database doesn't
   answer; `dbtest` gives each test its own database in one container per test binary.
 - **T1.4** `api/admin.yaml` (first: health) with oapi-codegen. CI fails if generated code is out of date.
+  Done 2026-12-09: the admin API's conventions reviewed and written at the top of `api/admin.yaml`
+  (SPEC §14.2); OpenAPI 3.1, oapi-codegen v2.9.0 strict server on `net/http`, generated into
+  `server/internal/adminapi` and committed; JSON through `encoding/json/v2`, unknown names refused;
+  error answers are codes, an enum (`ErrorCode`, OpenAPI 3.1 `oneOf` + `const`, each code with its
+  params) with a Go constant each: 400 `request.malformed` / `request.unknownField`, 500 `internal`
+  with a request ID; a `Server` job in CI with the generated-code check, which T1.6 extends.
 - **T1.5** Dockerfile (distroless, non-root) with an allow-list `.dockerignore`, so nothing the build
   doesn't need (`poc/`, the working documents) enters its context (SPEC §14.1); a development
   `docker-compose.yml` with server and db, health checks and log settings.

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,8 +20,9 @@ import (
 // shutdownTimeout bounds the graceful shutdown: Docker kills the container 10 s after its SIGTERM.
 const shutdownTimeout = 5 * time.Second
 
-// healthPath is the admin listener's health endpoint. It is outside /api/, which is all Caddy
-// forwards, so it can't be reached from outside the host (agreed 2026-12-09).
+// healthPath is the admin listener's health endpoint (api/admin.yaml). It is outside /api/, which is
+// all Caddy forwards, so it can't be reached from outside the host (agreed 2026-12-09). The health
+// check calls it.
 const healthPath = "/health"
 
 // databaseCheckTimeout bounds the health endpoint's database check.
@@ -64,10 +64,9 @@ func start(ctx context.Context, cfg config.Config, log *slog.Logger) (_ *server,
 	}
 
 	errorLog := slog.NewLogLogger(log.Handler(), slog.LevelWarn)
-	adminMux := http.NewServeMux()
-	adminMux.HandleFunc("GET "+healthPath, s.health(cfg.Version))
+	admin := adminHandler(&adminHandlers{log: log, pool: s.pool, version: cfg.Version}, http.NewServeMux())
 	tvMux := http.NewServeMux() // the TV endpoints come with M6 and M7
-	s.admin = &http.Server{Handler: adminMux, ReadHeaderTimeout: 10 * time.Second, ErrorLog: errorLog}
+	s.admin = &http.Server{Handler: admin, ReadHeaderTimeout: 10 * time.Second, ErrorLog: errorLog}
 	s.tv = &http.Server{
 		Handler: tvMux, ReadHeaderTimeout: 10 * time.Second, ErrorLog: errorLog,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}},
@@ -91,31 +90,6 @@ func (s *server) close() {
 	}
 	if s.pool != nil {
 		s.pool.Close()
-	}
-}
-
-// health is the health endpoint's answer. Status is a code, not text: the admin API never sends
-// finished text (SPEC §11.13).
-type health struct {
-	Status  string   `json:"status"`            // "ok" or "unavailable"
-	Version string   `json:"version"`           // the version the server reports
-	Failing []string `json:"failing,omitempty"` // what isn't working: "database"
-}
-
-// health answers the health endpoint: 200 when the database answers, 503 when it doesn't. The server
-// keeps running meanwhile, and the pool reconnects by itself when the database is back.
-func (s *server) health(version string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		h, code := health{Status: "ok", Version: version}, http.StatusOK
-		ctx, cancel := context.WithTimeout(r.Context(), databaseCheckTimeout)
-		defer cancel()
-		if err := s.pool.Ping(ctx); err != nil {
-			s.log.Warn("health: the database doesn't answer", "err", err)
-			h, code = health{Status: "unavailable", Version: version, Failing: []string{"database"}}, http.StatusServiceUnavailable
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(code)
-		_ = json.MarshalWrite(w, h)
 	}
 }
 

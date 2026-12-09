@@ -58,3 +58,35 @@ jobs:
             exit 1
           fi
           echo "Migrations since $last: only additions."
+
+  server:
+    name: Server
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod        # the exact Go version the module names
+          cache-dependency-path: server/go.sum
+
+      # The generated code is committed (SPEC §14.2); generating it again from the definitions must
+      # change nothing. The generator's version is pinned in go.mod's tool directive.
+      - name: Generated code matches the API definitions
+        run: |
+          go generate ./...
+          if ! git diff --exit-code -- . ; then
+            echo "::error::Generated code is out of date: run 'go generate ./...' in server/ and commit the result."
+            exit 1
+          fi
+          new=$(git ls-files --others --exclude-standard -- .)
+          if [ -n "$new" ]; then
+            echo "::error::Generating made files that aren't committed:"
+            echo "$new"
+            exit 1
+          fi

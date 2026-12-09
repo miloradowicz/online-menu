@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/miloradowicz/online-tv-menu/server/internal/adminapi"
 	"github.com/miloradowicz/online-tv-menu/server/internal/config"
 	"github.com/miloradowicz/online-tv-menu/server/internal/db/dbtest"
 	"github.com/miloradowicz/online-tv-menu/server/internal/pki"
@@ -111,23 +112,27 @@ func get(t *testing.T, client *http.Client, url string) (int, string) {
 	return resp.StatusCode, string(body)
 }
 
-// healthOf returns the status and decoded answer of the health endpoint at addr.
-func healthOf(t *testing.T, addr string) (int, health) {
+// healthOf returns the status, the decoded answer and the raw body of the health endpoint at addr.
+// The answer is decoded strictly: a name the definition doesn't have fails the test.
+func healthOf(t *testing.T, addr string) (int, adminapi.Health, string) {
 	t.Helper()
 	status, body := get(t, http.DefaultClient, "http://"+addr+"/health")
-	var h health
-	if err := json.Unmarshal([]byte(body), &h); err != nil {
-		t.Fatalf("health answer %q isn't JSON: %v", body, err)
+	var h adminapi.Health
+	if err := json.Unmarshal([]byte(body), &h, json.RejectUnknownMembers(true)); err != nil {
+		t.Fatalf("health answer %q doesn't match the definition: %v", body, err)
 	}
-	return status, h
+	return status, h, body
 }
 
 func TestHealthEndpoint(t *testing.T) {
 	cfg, _ := startServer(t)
 
-	status, h := healthOf(t, cfg.AdminAddr)
-	if status != http.StatusOK || !reflect.DeepEqual(h, health{Status: "ok", Version: version}) {
+	status, h, body := healthOf(t, cfg.AdminAddr)
+	if status != http.StatusOK || !reflect.DeepEqual(h, adminapi.Health{Status: adminapi.HealthStatusOk, Version: version}) {
 		t.Errorf("GET /health = %d %+v, want 200 ok with version %q", status, h, version)
+	}
+	if strings.Contains(body, "failing") {
+		t.Errorf("GET /health = %s, want no failing list when everything answers", body)
 	}
 
 	resp, err := http.Post("http://"+cfg.AdminAddr+"/health", "application/json", nil)
@@ -146,8 +151,11 @@ func TestHealthDatabaseDown(t *testing.T) {
 	cfg, s := startServer(t)
 	s.pool.Close() // from now on the database doesn't answer
 
-	status, h := healthOf(t, cfg.AdminAddr)
-	want := health{Status: "unavailable", Version: version, Failing: []string{"database"}}
+	status, h, _ := healthOf(t, cfg.AdminAddr)
+	want := adminapi.Health{
+		Status: adminapi.HealthStatusUnavailable, Version: version,
+		Failing: []adminapi.HealthFailing{adminapi.HealthFailingDatabase},
+	}
 	if status != http.StatusServiceUnavailable || !reflect.DeepEqual(h, want) {
 		t.Errorf("GET /health = %d %+v, want 503 %+v", status, h, want)
 	}

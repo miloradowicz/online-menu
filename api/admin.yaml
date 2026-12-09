@@ -1,0 +1,166 @@
+openapi: 3.1.0
+info:
+  title: Online TV Menu admin API
+  version: "1"
+  description: |
+    The API between the server and the web GUI (SPEC §14.1). The Go server's types and interface and the
+    GUI's typed client are generated from this file; it is the single source of truth.
+
+    ## Conventions (agreed 2026-12-09)
+
+    **Paths.** Every endpoint except `/health` is under `/api/`, which is all Caddy forwards; `/health`
+    can't be reached from outside the host. No version in the path: the GUI and the server are released
+    together (the TV API is versioned, SPEC §10.8). Collections are plural, lowercase, words joined by
+    hyphens (`/api/image-slots`); one entity is `/{collection}/{id}`. Creation is `POST` to the
+    collection, edits are `PATCH`, deletion is `DELETE`. An action with its own rules and history entry
+    (SPEC §6.7) is a `POST` to a path named after it (`/api/stores/{id}/archive`), never a field changed
+    by `PATCH`. Each endpoint gives its role (`manager` or `admin`, SPEC §4.2) in `x-role`.
+
+    **JSON.** Names in camelCase. Ids are lowercase UUID strings. Times are UTC in RFC 3339 with `Z`;
+    dates without a time are `YYYY-MM-DD`. Enumerated values are lowerCamel codes, never display text.
+    An optional field without a value is left out, not `null`. Units are named in the field
+    (`sizeBytes`, `widthPx`). A request with an unknown, repeated or wrongly cased name is refused:
+    400 `request.unknownField`.
+
+    **No finished text** (SPEC §11.13). Every error answer is an `Error`: a `code`, optional `params`
+    (numbers, codes, names the user typed, entity references `{id, name}`), and for `validation` the
+    invalid `fields`. Codes are dotted lowerCamel, subject first (`name.taken`), and every one is listed
+    in `ErrorCode` with its params, so the generated code has a constant for each. The GUI renders each
+    code in English, Russian or Kyrgyz, and a generic message for a code it doesn't know.
+
+    | Status | When | Codes, e.g. |
+    |---|---|---|
+    | 400 | Malformed: not JSON, a wrong type, an unknown field, a bad parameter | `request.malformed`, `request.unknownField` |
+    | 401 | Not signed in, or the session ended | `session.none` |
+    | 403 | The role isn't allowed; the CSRF token is missing or wrong | `role.notAllowed`, `csrf.invalid` |
+    | 404 | No such entity or path | `notFound` |
+    | 409 | Changed since it was read, or clashes with the current data | `revision.conflict`, `name.taken`, `delete.blocked` |
+    | 413 | An upload is too large | `upload.tooLarge` |
+    | 422 | Well-formed, but fields are invalid (whatever the data holds) | `validation` |
+    | 500 | A fault in the server; `params.requestId` is also in the log line | `internal` |
+    | 503 | The database doesn't answer | `unavailable` |
+
+    **Optimistic locking** (SPEC §12.1). Every entity carries `revision`, an integer that grows by one
+    with each change; a new entity starts at 1. `PATCH` and action `POST`s send the revision they were
+    based on in the body, `DELETE` as `?revision=`. If the entity changed since: 409
+    `revision.conflict`, nothing saved. A successful change answers the entity as it now stands. An
+    action that changes other entities too checks only the revision of the one acted on.
+
+    **Paging** (SPEC §12.1), 50 entries per page. Entity lists: `?page=` from 1, answered
+    `{items, page, total}`; a page past the end is empty, not an error; `?sort=` names a field, `-` in
+    front for descending, the id breaks ties. History: newest first, `?before=<entry id>`, answered
+    `{items, next}`; `next` is left out on the last page.
+
+    **CSRF** (SPEC §4.4). Every `POST`, `PUT`, `PATCH` and `DELETE` carries the session's token in the
+    header `X-CSRF-Token`, which `GET /api/session` gives; missing or wrong: 403 `csrf.invalid`. A `GET`
+    never changes anything.
+
+tags:
+  - name: operations
+    description: For the host (Docker's health check, the deploy), not for the GUI.
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      tags: [operations]
+      summary: Whether the server and its database work, and the server's version.
+      description: |
+        Outside `/api/`, so not reachable through Caddy. No session, no CSRF token. The database check
+        waits at most 2 s. Its own body, not an `Error`: a 503 here is a state report for the health
+        check.
+      responses:
+        "200":
+          description: Everything answers.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+        "503":
+          description: Something doesn't answer; `failing` says what. The server keeps running.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+
+components:
+  schemas:
+    Health:
+      type: object
+      required: [status, version]
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum: [ok, unavailable]
+        version:
+          type: string
+          description: A release's version (e.g. `2026.12.9-1`), or a commit ID on staging (SPEC §14.6).
+        failing:
+          type: array
+          description: What doesn't answer; left out when everything does.
+          items:
+            type: string
+            enum: [database]
+
+    Error:
+      type: object
+      description: Every error answer of the `/api/` endpoints. Never text, only codes.
+      required: [code]
+      additionalProperties: false
+      properties:
+        code: { $ref: "#/components/schemas/ErrorCode" }
+        params:
+          type: object
+          description: The code's parameters, as its description in `ErrorCode` lists them.
+          additionalProperties: true
+        fields:
+          type: array
+          description: Only with `validation`, every invalid field at once.
+          items: { $ref: "#/components/schemas/FieldError" }
+
+    ErrorCode:
+      type: string
+      description: |
+        Every code an error answer can carry, each with its params. Dotted lowerCamel, subject first.
+        Only codes in use are listed; each milestone adds its own with its endpoints. The GUI renders
+        each in English, Russian and Kyrgyz, and a generic message for a code it doesn't know.
+      oneOf:
+        # Each branch: a title (the constant's name in the generated code), the code, what it means.
+        - title: RequestMalformed
+          const: request.malformed
+          description: 400. Not JSON, a value of the wrong type, or a bad parameter. No params.
+        - title: RequestUnknownField
+          const: request.unknownField
+          description: >-
+            400. A name the definition doesn't have, a repeated name, or one wrongly cased.
+            params: `field`, the name's path, dotted (`fields.0.colour`).
+        - title: Internal
+          const: internal
+          description: >-
+            500. A fault in the server; nothing about it is sent. params: `requestId`, also in the
+            server's log line about the fault.
+
+    FieldError:
+      type: object
+      required: [field, code]
+      additionalProperties: false
+      properties:
+        field:
+          type: string
+          description: The field's JSON name; a nested one dotted, e.g. `schedule.time`.
+        code:
+          type: string
+          description: >-
+            Becomes an enum like `ErrorCode` with the first field codes (M2): an enum needs at least
+            one value.
+        params:
+          type: object
+          additionalProperties: true
+
+    EntityRef:
+      type: object
+      description: An entity named in an answer or an error's params, so the GUI can link it.
+      required: [id, name]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }

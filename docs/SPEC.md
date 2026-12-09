@@ -2514,7 +2514,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 |---|---|
 | Go | Current stable release, kept up to date through Dependabot |
 | HTTP routing | Standard library `net/http` (method and path patterns); no web framework |
-| API code | **oapi-codegen**: types and a server interface generated from `api/`; a missing handler fails the build |
+| API code | **oapi-codegen**: types and a server interface generated from `api/`; a missing handler fails the build. Agreed 2026-12-09 (T1.4): OpenAPI **3.1**; oapi-codegen's **strict server** on `net/http`; the generated code is committed and CI regenerates it and fails on any difference; the generator's version is pinned in `go.mod`'s `tool` directive; request and answer JSON goes through `encoding/json/v2` with unknown names refused. The **admin API's conventions** (paths without a version, JSON, the `{code, params}` error body and its status codes, revision in the body, paging, CSRF header) are written at the top of `api/admin.yaml` |
 | Database access | **pgx** driver (with `pgxpool`) and **sqlc**: SQL written by hand, checked against the schema at build time, typed Go functions generated. No ORM |
 | Migrations | **goose**: numbered SQL files built into the binary, applied automatically at start-up; forward only (a mistake is fixed by a new migration). **A released migration is never edited** (agreed 2026-12-09): goose remembers numbers, not contents, so an edit would silently skip production while every fresh database got it; CI checks that the migrations present at the last software release are unchanged |
 | Configuration | Three sources (agreed 2026-12-09, T1.1 and T1.3), **each setting from exactly one**: (1) **environment variables** from Compose: only what Compose and the deploy set (the version, the folders' and secret files' paths, the listeners' addresses, the database URL **without** the password; a URL with one is refused); (2) **one JSON file** in the secrets folder, `server.json`, for the deployment's settings that aren't secret, read strictly with the standard library's `encoding/json/v2` (an unknown, misspelt or repeated name, a wrong type or anything after the object stops the start); (3) **one file per secret** (the database password, later the Entra client credential), named in the environment by its path (e.g. `OTM_DATABASE_PASSWORD_FILE`), Docker's own convention: no secret is in the environment (`docker inspect` shows it), and one file can be mounted into every container that needs it (the database password into `db` too). A missing version stops the start; errors quote no text from the files; secrets print and log as `[secret]` |
@@ -2759,6 +2759,9 @@ Don't propose these again without a new reason.
 | A pilot app plan out of the box (a few TVs updated first) | Testing happens on staging; Admins set up plans by hand when needed (2026-12-09) |
 | A "Download the app" button on the Pending registrations page | Clutter, and a TV only appears there once it already runs the app; an Admin gives the setup person a copy instead (2026-12-09) |
 | The app asking Android for the home role by itself (O16 option b: whenever its screen is shown, until chosen) | A system dialog would pop up over the menu in front of customers, often when nobody is at the TV to answer it; the staff screen's Set as home app, the "Setup unfinished" note and Needs attention instead. The selection opens by itself only once, right after registration, when someone is at the TV (§11.3, 2026-12-08) |
+| RFC 9457 "problem details" as the admin API's error body | Built around `title` and `detail` in finished English text, which the admin API never sends; without them only a URI standing in for the code is left. Our own `{code, params}` body instead (2026-12-09) |
+| The revision in HTTP's `ETag` / `If-Match` headers | A list answer can't give each row its own ETag, and generated clients handle headers per call; the revision is a field of the entity and of the change instead, a conflict is 409 (2026-12-09) |
+| One paging scheme for lists and history | Positions everywhere lose "page 2 of 6" on entity lists; page numbers on the history shift while new entries arrive, and its total grows slower. Page numbers for lists, a position for the history (2026-12-09) |
 | `SERIALIZABLE` isolation with automatic retry, for checks across rows | Simpler to reason about, but conflicts surface as retries under load; explicit row locks instead (§14.3, 2026-12-07) |
 | Automatically revoking the old record when the same Android ID registers again | A forged request plus a careless approval would knock out a real TV |
 | Refusing such requests with a message on the TV | Nothing may happen on the TV: neutral re-key flow instead |
@@ -2815,7 +2818,8 @@ Still open for the implementation stage:
 - History: resolving ids (a LEFT JOIN per `entity_type`, or a second lookup query); an optional
   structured `details` field; how current user names are known (e.g. a table of users seen at sign-in).
 - API design (in the OpenAPI files, §14.1): paths, payloads, SSE event names, error codes, versioning
-  scheme of the TV endpoints.
+  scheme of the TV endpoints. The admin API's conventions are agreed (§14.2, 2026-12-09); each
+  milestone's endpoints are reviewed with it.
 - Folder layout inside the images folder.
 - Translation file format of the TV app (Android string resources are the natural choice).
 - Exact backoff and jitter values within the agreed ranges, and the exact network-back window (§10.5);
