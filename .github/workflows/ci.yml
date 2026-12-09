@@ -19,6 +19,8 @@ jobs:
     steps:
       # Actions are pinned to a commit (a tag can be moved); Dependabot moves the pins (SPEC §14.1).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false   # the token isn't needed after checkout: don't leave it on disk
 
       - name: Text files are stored with LF line endings
         run: |
