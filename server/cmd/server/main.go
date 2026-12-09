@@ -22,19 +22,23 @@ import (
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	var err error
-	switch args := os.Args[1:]; {
-	case len(args) == 0:
-		err = run(ctx, os.Getenv, os.Stdout)
-	case len(args) == 1 && args[0] == "healthcheck":
-		err = runHealthcheck(ctx, os.Getenv, os.Stdout, os.Stderr)
-	default:
-		fmt.Fprintf(os.Stderr, "usage: server [healthcheck]\n")
-		err = fmt.Errorf("unknown arguments %q", args)
-	}
+	err := command(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr)
 	stop()
 	if err != nil {
 		os.Exit(1)
+	}
+}
+
+// command runs what args ask for: the server, or the health check.
+func command(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer) error {
+	switch {
+	case len(args) == 0:
+		return run(ctx, getenv, stdout)
+	case len(args) == 1 && args[0] == "healthcheck":
+		return runHealthcheck(ctx, getenv, stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "usage: server [healthcheck]\n")
+		return fmt.Errorf("unknown arguments %q", args)
 	}
 }
 

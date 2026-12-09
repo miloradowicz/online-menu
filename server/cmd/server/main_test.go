@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -343,4 +344,111 @@ func TestRunRefuses(t *testing.T) {
 			}
 		})
 	}
+}
+
+// withEnv returns getenv with the variables in set changed.
+func withEnv(getenv func(string) string, set map[string]string) func(string) string {
+	return func(name string) string {
+		if v, ok := set[name]; ok {
+			return v
+		}
+		return getenv(name)
+	}
+}
+
+// TestCommand checks the command line: no arguments runs the server, "healthcheck" the health check,
+// anything else prints the usage and fails.
+func TestCommand(t *testing.T) {
+	t.Run("the server", func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		time.AfterFunc(time.Second, stop) // once it runs: it starts, then stops cleanly
+		var out bytes.Buffer
+		if err := command(ctx, nil, testEnv(t), &out, io.Discard); err != nil {
+			t.Fatalf("command() = %v, want a clean stop", err)
+		}
+		if !strings.Contains(out.String(), "server stopped") {
+			t.Errorf("log %q, want a started and stopped server", out.String())
+		}
+	})
+	t.Run("the health check", func(t *testing.T) {
+		cfg, _ := startServer(t)
+		// The running server's addresses and secrets folder: the check compares the certificate it
+		// serves with the one in that folder.
+		getenv := withEnv(testEnv(t), map[string]string{
+			config.EnvAdminAddr: cfg.AdminAddr, config.EnvTVAddr: cfg.TVAddr, config.EnvSecretsDir: cfg.SecretsDir,
+		})
+		var out, errOut bytes.Buffer
+		if err := command(t.Context(), []string{"healthcheck"}, getenv, &out, &errOut); err != nil {
+			t.Fatalf("healthcheck = %v (stderr %q)", err, errOut.String())
+		}
+		if out.String() != version+"\n" || errOut.Len() != 0 {
+			t.Errorf("stdout %q, stderr %q; want the version and nothing else", out.String(), errOut.String())
+		}
+	})
+	t.Run("unknown arguments", func(t *testing.T) {
+		for _, args := range [][]string{{"serve"}, {"healthcheck", "now"}, {"-v"}} {
+			var errOut bytes.Buffer
+			if err := command(t.Context(), args, func(string) string { return "" }, io.Discard, &errOut); err == nil {
+				t.Errorf("command(%q) = nil, want an error", args)
+			}
+			if !strings.Contains(errOut.String(), "usage: server [healthcheck]") {
+				t.Errorf("command(%q) printed %q, want the usage", args, errOut.String())
+			}
+		}
+	})
+}
+
+// TestRunHealthcheckFails checks that a failed health check says why on stderr and prints nothing on
+// stdout, which the deploy reads as the version.
+func TestRunHealthcheckFails(t *testing.T) {
+	tests := []struct {
+		name   string
+		getenv func(string) string
+		want   string
+	}{
+		{"an invalid configuration", func(string) string { return "" }, config.EnvVersion},
+		{"no server", withEnv(testEnv(t), map[string]string{config.EnvAdminAddr: "127.0.0.1:1"}), "admin listener"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			if err := runHealthcheck(t.Context(), tt.getenv, &out, &errOut); err == nil {
+				t.Fatal("runHealthcheck = nil, want an error")
+			}
+			if out.Len() != 0 || !strings.HasPrefix(errOut.String(), "unhealthy: ") || !strings.Contains(errOut.String(), tt.want) {
+				t.Errorf("stdout %q, stderr %q; want nothing, then unhealthy naming %q", out.String(), errOut.String(), tt.want)
+			}
+		})
+	}
+}
+
+// TestStartReleasesOnFailure checks that a start failing halfway (the TV listener's port is taken)
+// says which listener and releases what it already opened: the admin port is free again.
+func TestStartReleasesOnFailure(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminAddr := free.Addr().String()
+	free.Close()
+
+	cfg, err := config.Load(withEnv(testEnv(t), map[string]string{
+		config.EnvAdminAddr: adminAddr, config.EnvTVAddr: taken.Addr().String(),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := start(t.Context(), cfg, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "TV listener") {
+		t.Fatalf("start = %v, want a TV listener error", err)
+	}
+	again, err := net.Listen("tcp", adminAddr)
+	if err != nil {
+		t.Fatalf("the admin port is still held after the failed start: %v", err)
+	}
+	again.Close()
 }

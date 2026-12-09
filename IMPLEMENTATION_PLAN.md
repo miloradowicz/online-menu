@@ -426,7 +426,14 @@ tests" are the table-driven tests built from SPEC §6.7.
   WSL files): files owned by the developer stop the server ("permission denied", named) until
   `OTM_DEV_UID` is set; with the secrets owned by 65532 (mode 700/600) and a fresh database, `db`
   initialises from the password file, enforces it over the network, and the server is healthy.
-- **T1.6** CI: vet, tests with a real Postgres, image build (a job in `ci.yml`).
+- **T1.6** CI: vet, tests with a real Postgres, image build (a job in `ci.yml`). Done 2026-12-10: the
+  `Server` job (a required check of the release ruleset) runs, after the generated-code check:
+  `gofmt` and `go mod tidy -diff`, `go vet`, `go test -race` (the database tests through
+  testcontainers on the runner's Docker), and `docker build` of the image (not pushed: T12.2). The
+  tidiness check found `oapi-codegen/runtime` marked indirect; fixed. Coverage gaps closed: the
+  command line (`command`, split from `main`), the health check through its entry point, a start that
+  fails on a taken TV port and releases the admin port; `cmd/server` 76.7% → 88.0%. No coverage
+  minimum in CI (SPEC §14.7 asks for tests by subject).
 
 **Acceptance**
 - `docker compose up` brings server and db to healthy.

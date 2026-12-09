@@ -90,3 +90,26 @@ jobs:
             echo "$new"
             exit 1
           fi
+
+      - name: Code is formatted, go.mod and go.sum are tidy
+        run: |
+          bad=$(gofmt -l .)
+          if [ -n "$bad" ]; then
+            echo "::error::Not formatted with gofmt:"
+            echo "$bad"
+            exit 1
+          fi
+          go mod tidy -diff
+
+      - name: go vet
+        run: go vet ./...
+
+      # The database tests run against a real PostgreSQL through testcontainers, on the runner's Docker
+      # (SPEC §14.7); the race detector is on (it needs cgo, which the runner has).
+      - name: Tests with the race detector, against a real PostgreSQL
+        run: go test -race -count=1 ./...
+
+      # The image is built (not pushed: publishing comes with the release workflow, T12.2), so a broken
+      # Dockerfile or .dockerignore fails here, where it was changed.
+      - name: The server's image builds
+        run: docker build --pull --tag online-tv-menu-server:ci .

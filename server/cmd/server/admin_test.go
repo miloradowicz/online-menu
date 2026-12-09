@@ -39,7 +39,10 @@ func TestStrictJSON(t *testing.T) {
 		t.Error("a streamed body with an unknown name was accepted")
 	}
 	if err := runtime.JSONMarshalWrite(&buf, adminapi.Error{Code: "x"}); err != nil || strings.TrimSpace(buf.String()) != `{"code":"x"}` {
-		t.Errorf("encoded = %q, %v; want {\"code\":\"x\"}: empty params and fields left out", buf.String(), err)
+		t.Errorf("streamed = %q, %v; want {\"code\":\"x\"}: empty params and fields left out", buf.String(), err)
+	}
+	if data, err := runtime.JSONMarshal(adminapi.Error{Code: "x"}); err != nil || string(data) != `{"code":"x"}` {
+		t.Errorf("encoded = %q, %v; want {\"code\":\"x\"}", data, err)
 	}
 }
 
