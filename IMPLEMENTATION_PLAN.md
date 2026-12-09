@@ -366,6 +366,7 @@ tests" are the table-driven tests built from SPEC §6.7.
 - **T0.1** `.gitattributes`: LF line endings, binary for images, APKs and keystores. Root `.gitignore`:
   secrets, keys, `.env`, OS and editor files; each part (`server/`, `web/`, `tv/`) adds its own
   `.gitignore` when it is created. A README with the folder layout and a pointer to the spec.
+  Revised 2026-12-09: `export-ignore` for `poc/`, `CLAUDE.md`, this plan and the spec (SPEC §14.1).
 - **T0.2** GitHub repository `miloradowicz/online-tv-menu`. Done. Revised 2026-12-08 (Q6): **public**;
   `main` renamed to **`dev`** (default branch, direct commits); **`release`** only through pull requests
   (ruleset: no direct push, force-push or deletion; CI must pass; one approval, which admins may skip
@@ -395,8 +396,9 @@ tests" are the table-driven tests built from SPEC §6.7.
   testcontainers helper. A CI check that the migrations present at the last software release are
   unchanged (SPEC §14.2).
 - **T1.4** `api/admin.yaml` (first: health) with oapi-codegen. CI fails if generated code is out of date.
-- **T1.5** Dockerfile (distroless, non-root); a development `docker-compose.yml` with server and db,
-  health checks and log settings.
+- **T1.5** Dockerfile (distroless, non-root) with an allow-list `.dockerignore`, so nothing the build
+  doesn't need (`poc/`, the working documents) enters its context (SPEC §14.1); a development
+  `docker-compose.yml` with server and db, health checks and log settings.
 - **T1.6** CI: vet, tests with a real Postgres, image build (a job in `ci.yml`).
 
 **Acceptance**
@@ -699,7 +701,8 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 - Each Needs attention rule has a test that makes it appear and disappear.
 
 ### M12 — Production deployment
-- **T12.1** Caddy image with the GUI; Caddyfile (TLS-ALPN, HSTS, CSP, `/api` proxy); the Caddy data mount.
+- **T12.1** Caddy image with the GUI (an allow-list `.dockerignore`, as in T1.5); Caddyfile (TLS-ALPN,
+  HSTS, CSP, `/api` proxy); the Caddy data mount.
 - **T12.2** Release workflow (SPEC §14.1, §14.6), two tracks:
   - the system (server, GUI, `deploy/`), only when it changed since the last release (skipped when
     everything changed lies under `tv/`, `docs/`, `poc/` or in Markdown files): a pull request to

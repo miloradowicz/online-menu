@@ -2426,6 +2426,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
   | `web/` | React GUI |
   | `tv/` | Android TV app (Gradle project) |
   | `deploy/` | `docker-compose.yml`, Caddyfile, backup script, setup and restore notes |
+  | `poc/` | Proofs of concept, not production code |
 
 - **OpenAPI is the single source of truth** for both APIs. The Go server's types and server interface and
   the GUI's typed client are **generated** from it. The TV app's client is **written by hand** against
@@ -2470,6 +2471,13 @@ are checked at the start of implementation; if one fails, the named fallback is 
     artifact attestation); it is signed by hand (§11.15).
   - deploys go **over SSH** from GitHub's runner (§14.6); rollback is the same deploy, started by hand
     with an earlier version.
+  - **Never released** (agreed 2026-12-09): `poc/` and the working documents (`CLAUDE.md`,
+    `IMPLEMENTATION_PLAN.md`, this specification). The `release` branch holds them like every other
+    file, since it changes only by merges from `dev`, but nothing released reads them: each image
+    build's context admits only what that build needs (an allow-list `.dockerignore`: everything
+    excluded, then the needed folders allowed back), the APK is built from `tv/` alone, the deploy
+    fetches only `deploy/`, and `.gitattributes` marks them `export-ignore`, so GitHub's source archives
+    of the release tags leave them out.
 - **Dependabot** proposes updates for Go, npm, Gradle, Docker base images and **GitHub Actions**. Actions
   are **pinned to a commit**, not a tag (a tag can be moved, which is how a compromised action leaked
   CI secrets in 2025); Dependabot moves the pins (agreed 2026-12-09).
@@ -2730,6 +2738,7 @@ Don't propose these again without a new reason.
 | A leaked server TLS key: accepting the risk (O17 a) | A copy would pass the TVs' checks for up to 2 years; the check on the TV is small (§9.3, 2026-12-08) |
 | A leaked server TLS key: a shorter server certificate lifetime (O17 c) | Only shrinks the window, at the price of a manual ceremony with the offline intermediate every few months (2026-12-08) |
 | Holding or cancelling an app version that waits for its release | A newer upload overtakes it; enough at this scale (§11.12, 2026-12-08) |
+| Keeping `poc/` out of the `release` branch (release pull requests from a generated branch: `dev` minus `poc/`) | It needs a CI check that the extra commit only deletes `poc/`, a local script (a pull request opened with a workflow's own token starts no workflows, so the required check would never report), a refresh before every merge and merge commits only; the PoC commits would stay in `release`'s history anyway. Nothing released reads `poc/` (2026-12-09) |
 | A pilot app plan out of the box (a few TVs updated first) | Testing happens on staging; Admins set up plans by hand when needed (2026-12-09) |
 | A "Download the app" button on the Pending registrations page | Clutter, and a TV only appears there once it already runs the app; an Admin gives the setup person a copy instead (2026-12-09) |
 | The app asking Android for the home role by itself (O16 option b: whenever its screen is shown, until chosen) | A system dialog would pop up over the menu in front of customers, often when nobody is at the TV to answer it; the staff screen's Set as home app, the "Setup unfinished" note and Needs attention instead. The selection opens by itself only once, right after registration, when someone is at the TV (§11.3, 2026-12-08) |

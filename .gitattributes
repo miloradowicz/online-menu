@@ -18,3 +18,10 @@
 *.keystore binary
 *.p12      binary
 *.der      binary
+
+# Never part of a release (SPEC §14.1): left out of GitHub's source archives of tags and commits
+# (git archive honours export-ignore). No image or APK build reads them either.
+/poc                   export-ignore
+/CLAUDE.md             export-ignore
+/IMPLEMENTATION_PLAN.md export-ignore
+/docs/SPEC.md          export-ignore
