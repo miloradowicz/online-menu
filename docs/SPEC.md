@@ -247,9 +247,12 @@ wrong file.
 ### 3.7 Server configuration (derived)
 The server needs at least:
 - the GUI hostname (for Caddy), and the TV hostname and port (the same values are built into the APK);
-- the Entra tenant ID, application (client) ID and client credential (kept in a secret file of its
-  own, §14.2), the credential's **expiry date** (for the Dashboard warning, §12.3), and the app role names
-  `MenuManager` and `Admin`;
+- the Entra issuer address (`https://login.microsoftonline.com/<tenant ID>/v2.0`, which pins the
+  tenant; in development the fake provider's), application (client) ID and client credential (kept in a
+  secret file of its own, §14.2), the credential's **expiry date** (for the Dashboard warning, §12.3),
+  and the app role names `MenuManager` and `Admin`;
+- the GUI's origin (`https://<GUI hostname>`), which gives the sign-in's redirect address, and the key
+  that encrypts refresh tokens (32 random bytes, a secret file of its own, §4.3);
 - the app's **package name** and the **signing-certificate fingerprint** that uploaded APKs must have;
 - the version it reports: from the environment, set by the deploy (§14.6), not from its build;
 - the trusted TV intermediate(s): two during a replacement (§9.1);
@@ -332,7 +335,23 @@ Kyrgyzstan has none (UTC+6). Accepted risk (§13.4).
 
 ### 4.3 Sign-in and sessions
 - **Flow**: the **Go server** runs the OpenID Connect authorization code flow with Entra.
-- Entra tokens (JWT ID and access tokens, refresh token) are **kept server-side**. The browser only
+- **Routes** (agreed 2026-12-11, M2 review). Sign-in is two page navigations through the server, both
+  under `/api/` (all Caddy forwards): `GET /api/sign-in?returnTo=<page>` creates a **sign-in attempt**
+  (random state, nonce and PKCE verifier; single use, 10 minutes) bound to the browser by a cookie, and
+  redirects to Entra with `prompt=select_account` (the account picker every time, so a user who chose
+  the wrong account can pick another); Entra returns to `GET /api/sign-in/callback` (the redirect
+  address registered in Entra), which checks the cookie and state, deletes the attempt, exchanges the
+  code, checks the ID token (issuer, audience, nonce, expiry), creates the session and redirects to the
+  return page. The return page must be a path on our site (one `/`, then not `/` or `\`), otherwise
+  the Dashboard: no open redirect. A failed callback redirects to `/login?signInError=<code>`
+  (`signIn.cancelled`, `signIn.expired`, `signIn.failed`, `signIn.unavailable`); the details go to the
+  log. `GET /api/session` answers the user (object ID, display name), role and CSRF token, or 401;
+  **sign-out** is `DELETE /api/session`, which ends this app's session only, **not the Microsoft
+  session** (staff use the same account for mail and Teams). A user with neither role still gets a
+  session, for the Not authorized page; every other call answers it 403.
+- Entra tokens (JWT ID and access tokens, refresh token) are **kept server-side**; of them **only the
+  refresh token is stored** (the ID token is read once at sign-in and refresh; the access token is
+  unused, since the server calls no Microsoft API). The browser only
   gets a **secure, HTTP-only session cookie** with **SameSite=Lax** (not Strict: the return from the
   Microsoft sign-in is a cross-site navigation, and with Strict the browser wouldn't send our cookies
   on it, so sign-in would fail or loop). State-changing calls are still protected by the CSRF token.
@@ -345,6 +364,17 @@ Kyrgyzstan has none (UTC+6). Accepted risk (§13.4).
   **can't be reached** (outage, network problem), the session is kept and the refresh retried later.
   A rejection is an OAuth error answer from the token endpoint (`invalid_grant`, with an AADSTS code:
   50057 for a disabled account); no answer, or a 5xx / 429 answer, counts as can't be reached.
+  The refresh is a **background job** (agreed 2026-12-11), every minute: it refreshes sessions that are
+  due (1 hour after a success, 5 minutes after Microsoft couldn't be reached), so no request waits on
+  Microsoft, one token is never refreshed twice at once, and idle sessions are checked too; it also
+  deletes expired sessions and attempts. A refresh that finds no role ends the session, also one that
+  started without a role (its user is signed out about an hour later and sees Not authorized again on
+  the next sign-in; confirmed 2026-12-11). A stored token that can't be decrypted ends the session.
+  Every request reads the role from the session, so a change applies from the next request.
+- **Cookies**: `__Host-otm-session` and `__Host-otm-sign-in` (the attempt), random 256-bit values,
+  Secure, HttpOnly, SameSite=Lax, Path=/; the database stores only their **SHA-256**, so a copy of it
+  (a backup) gives no working session. Refresh tokens are encrypted with the session's id as associated
+  data, so one can't be moved to another session.
 - **Checked in P3** (2026-12-08, in the company tenant): sign-in with PKCE; the `roles` claim in the ID
   token from the two groups; a group change shows at the next refresh, within 1–2 minutes of the change;
   removing the user from both groups leaves no roles; a disabled account's refresh is rejected
@@ -361,7 +391,11 @@ Kyrgyzstan has none (UTC+6). Accepted risk (§13.4).
   token** known only to our GUI page. (The TV API uses client certificates and no cookies, so it needs
   no CSRF protection.)
 - **Security headers**: a Content-Security-Policy; the GUI may not be embedded in frames on other sites
-  (clickjacking).
+  (clickjacking). Both protect the GUI's pages, so **Caddy** sets them (agreed 2026-12-11); the server's
+  own `/api/` answers carry `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+- **Order of checks** on every `/api/` call except the session and sign-in routes: a session (401
+  `session.none`), then for `POST`, `PUT`, `PATCH`, `DELETE` the CSRF token and Go's cross-origin check
+  (403 `csrf.invalid`), then the endpoint's role (403 `role.notAllowed`).
 - **HSTS** (§3.4) and **optimistic locking** (§12.1).
 
 ---
@@ -540,8 +574,12 @@ Two kinds with the same fields: **menu update plans** (managers and admins) and 
   the default plan of its kind (slots: back to their franchise's plan).
 
 ### 5.12 Session
-Session ID (the cookie), Entra object ID and display name, current role, expiry (7 days), encrypted
-refresh token, CSRF token, time of the last role check (derived).
+Session id (a UUID, for logs), the SHA-256 of its cookie (the cookie itself is never stored), Entra
+object ID and display name, current role (none, for the Not authorized page), expiry (7 days, fixed),
+encrypted refresh token, CSRF token, time of the last role check, time of the next refresh (§4.3;
+agreed 2026-12-11). A user may have several sessions, one per browser. Short-lived **sign-in
+attempts** (§4.3) are kept beside them. There is no users table: Entra owns the users (a table of users
+seen at sign-in may come with the history log, §16).
 
 ### 5.13 History entry
 See §8.3.
@@ -2384,10 +2422,11 @@ Used in the Register dialog and in TV edit.
 4. Put the TV hostname and port and the root CA certificate into the GitHub environment's variables;
    CI builds the APK with them built in (§14.1). Production APKs are then signed by hand (§11.15).
 5. Register the GUI app in Entra (single tenant, platform Web, redirect address
-   `https://<GUI hostname>/<callback path>`) with the app roles `MenuManager` and `Admin`, assigned to
+   `https://<GUI hostname>/api/sign-in/callback`) with the app roles `MenuManager` and `Admin`, assigned to
    the two groups under Enterprise applications, with **Assignment required: No** (a user in neither
-   group must still reach the Not authorized page, §4.1); put the tenant ID (the GUID: the token issuer
-   is checked against it), the client ID, the client credential and its expiry date into the server
+   group must still reach the Not authorized page, §4.1); put the issuer address
+   `https://login.microsoftonline.com/<tenant ID>/v2.0` (with the tenant's GUID: the token issuer is
+   checked against it), the client ID, the client credential and its expiry date into the server
    configuration. Each deployment gets its **own client secret** in the registration (staging's
    included): a registration holds several, each with its own expiry, deleted on its own.
 6. DNS for both hostnames; publish ports 443 and 8443 only (8443 only on the VPN interface if the TVs
@@ -2529,7 +2568,7 @@ are checked at the start of implementation; if one fails, the named fallback is 
 | SSE concurrency (agreed 2026-12-07) | The hub's map is guarded by a mutex. Each connection has **one writer goroutine** fed by a small buffered channel, so a slow TV never holds up an operation; a TV whose buffer is full is **disconnected** and catches up through its re-check on reconnect (events are only hints). A TV that connects while its old connection is still open **replaces** it: the old one is closed |
 | Background jobs (agreed 2026-12-07) | Each job (releases, expiries, offline marking) runs as ordinary transactions under the same locking rules as users' operations; one instance of each job at a time (one server) |
 | Entra sign-in | **go-oidc** and **golang.org/x/oauth2**: authorization code flow with PKCE, ID-token validation, roles from the `roles` claim. The hourly refresh is explicit, so rejected and unreachable can be told apart (§4.3) |
-| Stored tokens | Sessions in PostgreSQL; refresh tokens encrypted with **AES-GCM** (standard library), key in the secrets folder |
+| Stored tokens | Sessions in PostgreSQL; refresh tokens encrypted with **AES-GCM** (standard library), key in the secrets folder (its own secret file, `OTM_TOKEN_KEY_FILE`; the Entra credential in `OTM_ENTRA_CLIENT_SECRET_FILE`). Cookies stored only as SHA-256 hashes (§4.3, agreed 2026-12-11) |
 | CSRF | Per-session token in a request header (§4.4), plus Go's `http.CrossOriginProtection` as a second layer |
 | Upload checks | Request size capped first (20 MB images, 200 MB APKs). Dimensions and colour model (CMYK) read from the header only, with the standard library. **EXIF rotation** and **animated PNG** are detected by a small parser of our own |
 | Image files | Streamed to a temporary file while hashed (SHA-256), then renamed into place. **Files are named by UUID**; the hash is stored in the database |
@@ -2813,6 +2852,10 @@ Don't propose these again without a new reason.
 | A slot overriding its franchise with "no plan, instant" | Plans are required; "at once" is a schedule like any other |
 | Several repositories (server, GUI, TV app) | One repository: changes often span parts; the spec sits beside the code |
 | A Go web framework; an ORM | Standard `net/http` and hand-written SQL checked by sqlc |
+| Stateless sessions: a signed token of our own (or Microsoft's JWT) in the browser instead of a session row | A session must end at once (sign-out, a rejected refresh, a user without roles), which a token valid until its expiry can't do without a list of ended sessions, a table again; the role changes during a session; the refresh token needs server-side storage (inside the cookie, each old copy would stay a session of its own, and only an active browser would be re-checked). A token in the browser's JavaScript could also be stolen by script. Its gain, no lookup per request, is noise at this scale with one server (2026-12-11) |
+| The sign-in attempt in an encrypted cookie instead of a table | No table, but a replayed callback within its 10 minutes couldn't be refused, and the token key would serve two purposes (2026-12-11) |
+| Refreshing tokens during a request when due | Adds up to the token endpoint's timeout to that request, two requests could refresh one token at once, and idle sessions would never be checked; a background job instead (2026-12-11) |
+| Signing out of Microsoft too | Staff use the same account for mail and Teams; sign-out ends this app's session only, and the account picker at sign-in lets another user sign in (2026-12-11) |
 | Microsoft's MSAL library for sign-in | Its cache is in memory only (we would still store and encrypt its blob), it refreshes silently (the hourly role re-check needs an explicit refresh) and hides rejected vs unreachable; go-oidc + oauth2 instead |
 | An ICU case-insensitive collation, or Postgres `casefold()`, for unique names | A folding key computed in Go: one function for uniqueness and search, independent of the database's ICU version |
 | Naming image files by their hash | Files would be shared between slots, complicating deletion; UUID names, hash in the database |
@@ -2825,7 +2868,8 @@ Don't propose these again without a new reason.
 Repository layout, tooling, CI, migrations, libraries, thumbnail format, file naming, log format,
 health checks, translation libraries and where the Entra credential is kept were decided in §14.
 Still open for the implementation stage:
-- Physical database schema.
+- Physical database schema, reviewed with each milestone (sessions and sign-in attempts agreed
+  2026-12-11, M2).
 - Release mechanics (§14.1, §14.6): how the merge finds the images its pull request's last commit built
   (the merge keeps the source tree); how the change check compares with the last release; the deploy
   script; how long the deploy waits for the health endpoint; how far back a rollback may go once
@@ -2835,7 +2879,7 @@ Still open for the implementation stage:
   structured `details` field; how current user names are known (e.g. a table of users seen at sign-in).
 - API design (in the OpenAPI files, §14.1): paths, payloads, SSE event names, error codes, versioning
   scheme of the TV endpoints. The admin API's conventions are agreed (§14.2, 2026-12-09); each
-  milestone's endpoints are reviewed with it.
+  milestone's endpoints are reviewed with it (sign-in and session: 2026-12-11, §4.3).
 - Folder layout inside the images folder.
 - Translation file format of the TV app (Android string resources are the natural choice).
 - Exact backoff and jitter values within the agreed ranges, and the exact network-back window (§10.5);
