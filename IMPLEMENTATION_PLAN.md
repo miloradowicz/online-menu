@@ -448,7 +448,17 @@ Reviewed 2026-12-11 (SPEC §4.3, §5.12): one migration with the tables `sign_in
 query.
 
 - **T2.1** A fake OpenID provider (Go): a test helper, plus a development command for local sign-in
-  without Entra. The server points at it through its issuer address in `server.json`.
+  without Entra. The server points at it through its issuer address in `server.json`. Done
+  2026-12-11: `internal/fakeidp` (discovery, keys, authorize, token; RS256 ID tokens with Entra's
+  claims, `roles` left out without roles; PKCE S256 required; codes single use, 10 minutes; refresh
+  tokens rotate, old ones stay valid as Entra's do; Entra's OAuth errors with AADSTS codes, e.g.
+  `invalid_grant` AADSTS50057 for a disabled account); tests steer it (`SignInAs`, `SetRoles`,
+  `SetDisabled`, `SetDeclining`, `SetOutage`: every endpoint 503, `LastAuthorize`); `fakeidp.Start`
+  runs it for a test. Tested through go-oidc and oauth2, the server's own libraries (now in
+  `go.mod`). `cmd/fakeidp`: four accounts (Admin, manager, both, no role), a page to pick one or
+  cancel, and a page to change roles, disable accounts or switch an outage on. Both left out of the
+  image's build context. Wiring it into the development Compose setup comes with T2.2, when the server
+  reads it: the issuer address must be the same for the browser and the server container.
 - **T2.2** Sign-in, callback and sign-out (authorization code with PKCE, state, nonce, the attempt
   bound by a cookie and used once, `prompt=select_account`). Sessions in Postgres, cookies stored as
   hashes. Cookies `__Host-`, Secure, HttpOnly, SameSite=Lax. Return to the originally requested page

@@ -8,7 +8,7 @@ full-screen; a Go server with PostgreSQL; a React admin GUI behind Caddy.
   section before working on a part (map below). Never contradict it silently.
 - **`IMPLEMENTATION_PLAN.md`**: proofs of concept, milestones, tasks, acceptance criteria.
 - Planned layout (folders are created when the first task needs them): `api/` (OpenAPI), `server/`
-  (Go; `cmd/ca`, `cmd/tvsim`, `cmd/devsecrets`), `web/` (React), `tv/` (Android), `deploy/`
+  (Go; `cmd/ca`, `cmd/tvsim`, `cmd/devsecrets`, `cmd/fakeidp`), `web/` (React), `tv/` (Android), `deploy/`
   (production's Compose file and deploy), `compose.yaml` at the root (development only; its secrets
   in `dev/`, ignored), `poc/` (proofs of concept, not production code), `.github/workflows/` (CI and
   deployment).

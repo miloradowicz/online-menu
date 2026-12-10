@@ -4,6 +4,8 @@
 !go.sum
 !cmd/
 !internal/
-# Tests and the development command aren't part of the image.
+# Tests and the development tools aren't part of the image.
 **/*_test.go
 cmd/devsecrets/
+cmd/fakeidp/
+internal/fakeidp/
