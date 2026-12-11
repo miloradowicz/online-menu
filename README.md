@@ -32,3 +32,7 @@ Folders are created when the first task needs them.
 Design complete; implementation is starting (see the plan).
 
 **Never commit** keys, keystores, `.env` files or anything from the server's secrets folder.
+
+## Copyright
+Copyright (c) 2026 miloradowicz. All rights reserved. No use, reproduction or derivation without
+written permission: see [LICENSE](LICENSE).
