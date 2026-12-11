@@ -554,7 +554,16 @@ query.
 ### M3 — Franchises, stores and the history log (server)
 - **T3.1** Name rules: NFC, case folding, length and characters. Unit tests (ß, Cyrillic, Ң/Ө/Ү,
   combining marks). The first field codes: `FieldError.code` becomes an enum (moved from M2, which
-  validates no fields).
+  validates no fields). Done 2026-12-12: `internal/names` (no database or API code): `Name` and
+  `Description` clean (NFC, trim, spaces collapsed in names; bytes that aren't UTF-8 become U+FFFD)
+  and answer every problem; `Key` folds as the canonical caseless match does (NFD, full case
+  folding, NFC), without the Turkic rule. The characters and cleaning agreed at review are in SPEC
+  §5.1. `admin.yaml`: `FieldErrorCode` (`required`; `tooLong` with `max`; `invalidCharacter` with
+  `character` as `U+200B`) and `validation` (422) in `ErrorCode`, which no endpoint answers before
+  T3.4. Tests: ß/ẞ/SS, Cyrillic and Ң/Ө/Ү, final sigma, a digraph's three cases, precomposed and
+  decomposed, the dotless i kept apart, lengths in code points at and past each limit, every refused
+  class, the joiner, trimming and collapsing, descriptions' line breaks; the codes against
+  `admin.yaml`'s list.
 - **T3.2** Schema and sqlc for franchises and stores, with `name_key` partial unique indexes, `revision`
   and UUIDv7.
 - **T3.3** History log: table with the UPDATE/DELETE trigger, a writer used inside transactions,

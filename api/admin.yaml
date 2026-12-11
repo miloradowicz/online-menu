@@ -241,6 +241,11 @@ components:
         - title: NotFound
           const: notFound
           description: 404. No endpoint at this path under `/api/`. No params.
+        - title: Validation
+          const: validation
+          description: >-
+            422. The request is well-formed, but fields are invalid; `fields` lists every invalid field
+            at once, each with its `FieldErrorCode`. No params.
         - title: Internal
           const: internal
           description: >-
@@ -290,14 +295,31 @@ components:
         field:
           type: string
           description: The field's JSON name; a nested one dotted, e.g. `schedule.time`.
-        code:
-          type: string
-          description: >-
-            Becomes an enum like `ErrorCode` with the first field codes (the name rules, M3): an
-            enum needs at least one value.
+        code: { $ref: "#/components/schemas/FieldErrorCode" }
         params:
           type: object
+          description: The code's parameters, as its description in `FieldErrorCode` lists them.
           additionalProperties: true
+
+    FieldErrorCode:
+      type: string
+      description: |
+        Why a field is invalid. General codes: `FieldError.field` names the field. Lengths count Unicode
+        code points after NFC normalization (SPEC §5.1), as the GUI must too:
+        `[...s.normalize('NFC')].length`, not `s.length`.
+      oneOf:
+        - title: Required
+          const: required
+          description: Missing, or empty after trimming. No params.
+        - title: TooLong
+          const: tooLong
+          description: "Longer than allowed. params: `max`, the most characters allowed (a name 100, a description 2000)."
+        - title: InvalidCharacter
+          const: invalidCharacter
+          description: >-
+            Holds a character not allowed there: in a name, control, separator or invisible format
+            characters (the zero-width joiner excepted); in a description, control characters other than
+            line breaks and tabs. params: `character`, the first one found, as `U+200B`.
 
     EntityRef:
       type: object

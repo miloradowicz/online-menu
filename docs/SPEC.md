@@ -410,6 +410,13 @@ The logical model. The physical schema is an implementation decision (§16).
   **`description`**.
 - **Lengths**: names 1–100 characters, trimmed, no control characters; descriptions up to 2,000
   characters (agreed 2026-12-04).
+- **Cleaning and characters** (agreed 2026-12-12): a character is a Unicode code point after NFC
+  normalization; the GUI counts the same way. Names and descriptions are trimmed of Unicode
+  whitespace at both ends, the no-break space included; an empty description is no description.
+  Inside a name every run of spaces becomes one space. A name refuses control characters (tabs and
+  line breaks too), line and paragraph separators and invisible format characters (zero-width
+  space, bidirectional marks, soft hyphen), the zero-width joiner excepted: they would let two names
+  look the same. A description refuses control characters other than line breaks and tabs.
 - **Names are unique**, compared case-insensitively with **full Unicode case folding** (Cyrillic
   included, e.g. Ң/ң, Ө/ө, Ү/ү; the same for name search), within their scope:
 

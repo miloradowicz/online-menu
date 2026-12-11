@@ -26,6 +26,7 @@ const (
 	ErrorCodeRoleNotAllowed      ErrorCode = "role.notAllowed"
 	ErrorCodeSessionNone         ErrorCode = "session.none"
 	ErrorCodeUnavailable         ErrorCode = "unavailable"
+	ErrorCodeValidation          ErrorCode = "validation"
 )
 
 // Valid indicates whether the value is a known member of the ErrorCode enum.
@@ -46,6 +47,29 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodeSessionNone:
 		return true
 	case ErrorCodeUnavailable:
+		return true
+	case ErrorCodeValidation:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for FieldErrorCode.
+const (
+	FieldErrorCodeInvalidCharacter FieldErrorCode = "invalidCharacter"
+	FieldErrorCodeRequired         FieldErrorCode = "required"
+	FieldErrorCodeTooLong          FieldErrorCode = "tooLong"
+)
+
+// Valid indicates whether the value is a known member of the FieldErrorCode enum.
+func (e FieldErrorCode) Valid() bool {
+	switch e {
+	case FieldErrorCodeInvalidCharacter:
+		return true
+	case FieldErrorCodeRequired:
+		return true
+	case FieldErrorCodeTooLong:
 		return true
 	default:
 		return false
@@ -154,13 +178,22 @@ type ErrorCode string
 
 // FieldError defines model for FieldError.
 type FieldError struct {
-	// Code Becomes an enum like `ErrorCode` with the first field codes (the name rules, M3): an enum needs at least one value.
-	Code string `json:"code"`
+	// Code Why a field is invalid. General codes: `FieldError.field` names the field. Lengths count Unicode
+	// code points after NFC normalization (SPEC §5.1), as the GUI must too:
+	// `[...s.normalize('NFC')].length`, not `s.length`.
+	Code FieldErrorCode `json:"code"`
 
 	// Field The field's JSON name; a nested one dotted, e.g. `schedule.time`.
-	Field  string         `json:"field"`
+	Field string `json:"field"`
+
+	// Params The code's parameters, as its description in `FieldErrorCode` lists them.
 	Params map[string]any `json:"params,omitempty"`
 }
+
+// FieldErrorCode Why a field is invalid. General codes: `FieldError.field` names the field. Lengths count Unicode
+// code points after NFC normalization (SPEC §5.1), as the GUI must too:
+// `[...s.normalize('NFC')].length`, not `s.length`.
+type FieldErrorCode string
 
 // Health defines model for Health.
 type Health struct {
