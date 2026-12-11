@@ -531,12 +531,19 @@ query.
   the catch-all. Checked by hand in the Compose setup: sign-out without the token or from another
   site 403, with it 204; the catch-all and a wrong method answered as above.
 - **T2.6** `GET /api/session`: user, role, CSRF token (the name the agreed API conventions use; was
-  `GET /me`).
+  `GET /me`). Done 2026-12-11: `getSession` (`x-role: none`, any session) answers `Session`: `user`
+  as an `EntityRef` (object ID, display name), `role` (`Role`: `manager`, `admin`; left out without
+  a role, for the Not authorized page) and `csrfToken`; 401 `session.none` with the cookie cleared
+  for no cookie, an unknown or an expired session; 503 `unavailable`. Tests: each account's answer, a
+  refresh's role at the next ask, every 401 and the 503; the tests' browser takes its CSRF token from
+  it, as the GUI will. Checked by hand in the Compose setup: the manager's and the no-role account's
+  answers, and a sign-out with the token they gave.
 
-**Acceptance**
+**Acceptance** (2026-12-11: the first two met; the third waits for a real Entra registration)
 - Every path in SPEC §4.3 is covered by tests against the fake provider.
 - A session survives a server restart.
-- A real Entra sign-in works once P3 has passed.
+- A real Entra sign-in works once P3 has passed. Open: needs the tenant's app registration, its
+  client secret and `server.json`'s issuer and client ID on staging or a test machine.
 
 ### M3 — Franchises, stores and the history log (server)
 - **T3.1** Name rules: NFC, case folding, length and characters. Unit tests (ß, Cyrillic, Ң/Ө/Ү,

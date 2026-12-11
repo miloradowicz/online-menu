@@ -6,6 +6,7 @@ package adminapi
 // it.
 var OperationRoles = map[string]OperationRole{
 	"GetHealth":      OperationRoleNone, // GET /health
+	"GetSession":     OperationRoleNone, // GET /api/session
 	"SignIn":         OperationRoleNone, // GET /api/sign-in
 	"SignInCallback": OperationRoleNone, // GET /api/sign-in/callback
 	"SignOut":        OperationRoleNone, // DELETE /api/session

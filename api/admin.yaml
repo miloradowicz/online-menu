@@ -137,6 +137,22 @@ paths:
         "303": { description: "To the return page, or to /login?signInError=<SignInError>." }
 
   /api/session:
+    get:
+      operationId: getSession
+      tags: [session]
+      x-role: none
+      summary: The signed-in user, their role and the session's CSRF token.
+      description: |
+        Any session may ask, also one without a role: the GUI shows the Not authorized page when
+        `role` is left out (SPEC §4.1). An expired session answers 401, and its cookie is cleared.
+      responses:
+        "200":
+          description: The session.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "401": { $ref: "#/components/responses/Error" } # session.none
+        "503": { $ref: "#/components/responses/Error" } # unavailable
     delete:
       operationId: signOut
       tags: [session]
@@ -233,6 +249,27 @@ components:
         - title: Unavailable
           const: unavailable
           description: 503. The database didn't answer; trying again later may work. No params.
+
+    Session:
+      type: object
+      description: The signed-in user, as `GET /api/session` answers (SPEC §4.3).
+      required: [user, csrfToken]
+      additionalProperties: false
+      properties:
+        user:
+          $ref: "#/components/schemas/EntityRef"
+          description: The Entra object ID and the display name, as the last sign-in or refresh gave them.
+        role:
+          $ref: "#/components/schemas/Role"
+          description: Left out when the user has neither role (the Not authorized page).
+        csrfToken:
+          type: string
+          description: Sent back in `X-CSRF-Token` with every `POST`, `PUT`, `PATCH` and `DELETE`.
+
+    Role:
+      type: string
+      description: A session's role (SPEC §4.1); Admin wins for a user in both groups.
+      enum: [manager, admin]
 
     SignInError:
       type: string

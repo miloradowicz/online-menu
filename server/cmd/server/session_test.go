@@ -67,16 +67,25 @@ func newBrowser(t *testing.T, st signInSetup) *browser {
 	return &browser{t: t, admin: "http://" + st.cfg.AdminAddr, cookies: map[string]*http.Cookie{}, header: http.Header{}}
 }
 
-// takeToken sets the CSRF token of the browser's session, from the database (GET /api/session gives
-// it from T2.6), to be sent with every request.
-func (b *browser) takeToken(s *server) {
+// session asks GET /api/session, as the GUI does, and returns the answer.
+func (b *browser) session() adminapi.Session {
 	b.t.Helper()
-	var token string
-	if err := s.pool.QueryRow(b.t.Context(), "SELECT csrf_token FROM sessions WHERE token_hash = $1",
-		auth.Hash(b.cookies[auth.SessionCookie].Value)).Scan(&token); err != nil {
-		b.t.Fatal(err)
+	resp, body := b.do(http.MethodGet, b.admin+"/api/session")
+	if resp.StatusCode != http.StatusOK {
+		b.t.Fatalf("GET /api/session = %d %s, want 200", resp.StatusCode, body)
 	}
-	b.header.Set(csrfHeader, token)
+	var s adminapi.Session
+	if err := json.Unmarshal([]byte(body), &s, json.RejectUnknownMembers(true)); err != nil {
+		b.t.Fatalf("GET /api/session answered %q: %v", body, err)
+	}
+	return s
+}
+
+// takeToken sets the CSRF token of the browser's session, from GET /api/session, to be sent with every
+// request.
+func (b *browser) takeToken() {
+	b.t.Helper()
+	b.header.Set(csrfHeader, b.session().CsrfToken)
 }
 
 var noFollow = &http.Client{
@@ -484,7 +493,7 @@ func TestSignOut(t *testing.T) {
 	b.signIn("")
 	kept := newBrowser(t, st)
 	kept.signIn("") // another browser's session stays
-	b.takeToken(st.s)
+	b.takeToken()
 
 	stale := b.cookies[auth.SessionCookie]
 	resp, body := b.do(http.MethodDelete, b.admin+"/api/session")
@@ -509,17 +518,77 @@ func TestSignOut(t *testing.T) {
 	}
 }
 
+// TestGetSession checks what GET /api/session answers for every role combination (SPEC §4.1, §4.3),
+// that a refresh's role shows at the next ask, and when it answers 401 or 503.
+func TestGetSession(t *testing.T) {
+	st := startSignIn(t)
+	role := func(r adminapi.Role) *adminapi.Role { return &r }
+	browsers := map[string]*browser{}
+	for _, tt := range []struct {
+		user, name string
+		role       *adminapi.Role
+	}{
+		{adminID, "Ada Admin", role(adminapi.RoleAdmin)},
+		{managerID, "Max Manager", role(adminapi.RoleManager)},
+		{bothID, "Bo Both", role(adminapi.RoleAdmin)},
+		{noRoleID, "Nora None", nil}, // left out: the Not authorized page
+	} {
+		st.idp.SignInAs(tt.user)
+		b := newBrowser(t, st)
+		b.signIn("")
+		browsers[tt.user] = b
+		s := b.session()
+		if s.User.ID.String() != tt.user || s.User.Name != tt.name || (s.Role == nil) != (tt.role == nil) || (s.Role != nil && *s.Role != *tt.role) {
+			t.Errorf("%s: %+v (role %v), want %s with role %v", tt.name, s, deref((*string)(s.Role)), tt.user, tt.role)
+		}
+		if row, _ := sessionOf(t, st.s, b.cookies[auth.SessionCookie].Value); s.CsrfToken == "" || s.CsrfToken != row.CsrfToken {
+			t.Errorf("%s: CSRF token %q, want the session's", tt.name, s.CsrfToken)
+		}
+	}
+
+	// A refresh's role shows at the next ask.
+	st.idp.SetRoles(managerID, fakeidp.RoleAdmin)
+	manager := browsers[managerID]
+	makeDue(t, st.s, manager.cookies[auth.SessionCookie].Value)
+	st.s.refresher.round(t.Context())
+	if s := manager.session(); s.Role == nil || *s.Role != adminapi.RoleAdmin {
+		t.Errorf("after the refresh: role %v, want admin", s.Role)
+	}
+
+	// No session: 401, the cookie cleared.
+	expired := browsers[adminID]
+	exec(t, st.s, "UPDATE sessions SET expires_at = now() - interval '1 second' WHERE token_hash = $1", auth.Hash(expired.cookies[auth.SessionCookie].Value))
+	unknown := newBrowser(t, st)
+	token, _ := auth.NewToken()
+	unknown.cookies[auth.SessionCookie] = &http.Cookie{Name: auth.SessionCookie, Value: token}
+	for name, b := range map[string]*browser{"no cookie": newBrowser(t, st), "an unknown session": unknown, "an expired session": expired} {
+		resp, body := b.do(http.MethodGet, b.admin+"/api/session")
+		if resp.StatusCode != http.StatusUnauthorized || errorIn(t, body).Code != adminapi.ErrorCodeSessionNone {
+			t.Errorf("%s: %d %s, want 401 session.none", name, resp.StatusCode, body)
+		}
+		checkCookie(t, b.set, auth.SessionCookie, -1)
+	}
+
+	// The database down: 503, the cookie kept.
+	st.s.pool.Close()
+	b := browsers[bothID]
+	resp, body := b.do(http.MethodGet, b.admin+"/api/session")
+	if resp.StatusCode != http.StatusServiceUnavailable || errorIn(t, body).Code != adminapi.ErrorCodeUnavailable || len(b.set) != 0 {
+		t.Errorf("with the database down: %d %s, cookies %v; want 503 unavailable, none set", resp.StatusCode, body, b.set)
+	}
+}
+
 // TestSignOutCSRF checks that sign-out, like every DELETE, needs the session's CSRF token and a page
 // of our own (SPEC §4.4), and that a refusal leaves the session and its cookie.
 func TestSignOutCSRF(t *testing.T) {
 	st := startSignIn(t)
 	other := newBrowser(t, st)
 	other.signIn("")
-	other.takeToken(st.s)
+	other.takeToken()
 	st.idp.SignInAs(noRoleID) // any session may sign out, also one without a role
 	b := newBrowser(t, st)
 	b.signIn("")
-	b.takeToken(st.s)
+	b.takeToken()
 	token := b.header.Get(csrfHeader)
 
 	for _, tt := range []struct {
@@ -603,7 +672,7 @@ func TestSessionSurvivesRestart(t *testing.T) {
 	go func() { done <- first.serve(ctx) }()
 	b := &browser{t: t, admin: "http://" + first.adminLn.Addr().String(), cookies: map[string]*http.Cookie{}, header: http.Header{}}
 	b.signIn("")
-	b.takeToken(first)
+	b.takeToken()
 	stop()
 	if err := <-done; err != nil {
 		t.Fatal(err)

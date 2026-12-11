@@ -19,6 +19,7 @@ import (
 // api/admin.yaml. Each new endpoint adds its line, with the row of §4.2 it follows.
 var wantRoles = map[string]adminapi.OperationRole{
 	"GetHealth":      adminapi.OperationRoleNone, // the host's health check (§3), not the GUI's
+	"GetSession":     adminapi.OperationRoleNone, // §4.3: any session, so the GUI can show Not authorized
 	"SignIn":         adminapi.OperationRoleNone, // §4.3: before a session exists
 	"SignInCallback": adminapi.OperationRoleNone, // §4.3
 	"SignOut":        adminapi.OperationRoleNone, // §4.3: any session, also one without a role

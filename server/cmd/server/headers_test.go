@@ -24,7 +24,8 @@ func TestAPIAnswers(t *testing.T) {
 		{http.MethodPost, "/api/franchises/1", http.StatusNotFound, adminapi.ErrorCodeNotFound, ""},
 		{http.MethodGet, "/api/", http.StatusNotFound, adminapi.ErrorCodeNotFound, ""},
 		{http.MethodPost, "/api/sign-in", http.StatusMethodNotAllowed, "", "GET, HEAD"},
-		{http.MethodGet, "/api/session", http.StatusMethodNotAllowed, "", "DELETE"},
+		{http.MethodGet, "/api/session", http.StatusUnauthorized, adminapi.ErrorCodeSessionNone, ""},
+		{http.MethodPut, "/api/session", http.StatusMethodNotAllowed, "", "GET, HEAD, DELETE"},
 	} {
 		resp, body := b.do(tt.method, b.admin+tt.path)
 		name := tt.method + " " + tt.path

@@ -77,6 +77,7 @@ func (a answer) write(w http.ResponseWriter) error {
 func (a answer) VisitSignInResponse(w http.ResponseWriter) error         { return a.write(w) }
 func (a answer) VisitSignInCallbackResponse(w http.ResponseWriter) error { return a.write(w) }
 func (a answer) VisitSignOutResponse(w http.ResponseWriter) error        { return a.write(w) }
+func (a answer) VisitGetSessionResponse(w http.ResponseWriter) error     { return a.write(w) }
 
 // toLogin sends the browser to the login page with the reason the sign-in failed (SPEC §4.3).
 func toLogin(code adminapi.SignInError, cookies ...*http.Cookie) answer {
@@ -192,6 +193,37 @@ func (h *adminHandlers) SignInCallback(ctx context.Context, req adminapi.SignInC
 		status: http.StatusSeeOther, location: attempt.ReturnTo,
 		cookies: append(clearAttempt, auth.Cookie(auth.SessionCookie, token, auth.SessionLifetime)),
 	}, nil
+}
+
+// GetSession answers the signed-in user, their role (left out without one: the Not authorized page)
+// and the session's CSRF token (SPEC §4.3). Any session may ask.
+func (h *adminHandlers) GetSession(ctx context.Context, _ adminapi.GetSessionRequestObject) (adminapi.GetSessionResponseObject, error) {
+	none := answer{
+		status: http.StatusUnauthorized, body: &adminapi.Error{Code: adminapi.ErrorCodeSessionNone},
+		cookies: []*http.Cookie{auth.ClearCookie(auth.SessionCookie)},
+	}
+	c := cookiesFrom(ctx)
+	if c.session == "" {
+		return none, nil
+	}
+	s, err := queries.New(h.pool).GetSession(ctx, auth.Hash(c.session))
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return none, nil
+	case err != nil:
+		h.log.Warn("session: the database doesn't answer", "err", err)
+		return adminapi.GetSession503JSONResponse{Code: adminapi.ErrorCodeUnavailable}, nil
+	case !h.now().Before(s.ExpiresAt):
+		return none, nil // the refresh job deletes it
+	}
+	answer := adminapi.GetSession200JSONResponse{
+		User: adminapi.EntityRef{ID: s.UserID, Name: s.UserName}, CsrfToken: s.CsrfToken,
+	}
+	if s.Role != nil {
+		role := adminapi.Role(*s.Role)
+		answer.Role = &role
+	}
+	return answer, nil
 }
 
 // SignOut ends this app's session, not the Microsoft one (SPEC §4.3), and clears the cookie. Any

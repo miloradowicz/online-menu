@@ -85,6 +85,24 @@ func (e HealthStatus) Valid() bool {
 	}
 }
 
+// Defines values for Role.
+const (
+	RoleAdmin   Role = "admin"
+	RoleManager Role = "manager"
+)
+
+// Valid indicates whether the value is a known member of the Role enum.
+func (e Role) Valid() bool {
+	switch e {
+	case RoleAdmin:
+		return true
+	case RoleManager:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SignInError.
 const (
 	SignInErrorCancelled   SignInError = "signIn.cancelled"
@@ -160,6 +178,21 @@ type HealthFailing string
 // HealthStatus defines model for Health.Status.
 type HealthStatus string
 
+// Role A session's role (SPEC §4.1); Admin wins for a user in both groups.
+type Role string
+
+// Session The signed-in user, as `GET /api/session` answers (SPEC §4.3).
+type Session struct {
+	// CsrfToken Sent back in `X-CSRF-Token` with every `POST`, `PUT`, `PATCH` and `DELETE`.
+	CsrfToken string `json:"csrfToken"`
+
+	// Role Left out when the user has neither role (the Not authorized page).
+	Role *Role `json:"role,omitempty"`
+
+	// User The Entra object ID and the display name, as the last sign-in or refresh gave them.
+	User EntityRef `json:"user"`
+}
+
 // SignInError Why a sign-in failed, in the login page's address (`/login?signInError=`), not in an `Error`
 // body. Listed here so the GUI has a constant for each.
 type SignInError string
@@ -184,6 +217,9 @@ type ServerInterface interface {
 	// SignOut Signs out of this app (not of Microsoft) and clears the cookie.
 	// (DELETE /api/session)
 	SignOut(w http.ResponseWriter, r *http.Request)
+	// GetSession The signed-in user, their role and the session's CSRF token.
+	// (GET /api/session)
+	GetSession(w http.ResponseWriter, r *http.Request)
 	// SignIn A navigation, not an API call. Starts a sign-in with Microsoft.
 	// (GET /api/sign-in)
 	SignIn(w http.ResponseWriter, r *http.Request, params SignInParams)
@@ -209,6 +245,20 @@ func (siw *ServerInterfaceWrapper) SignOut(w http.ResponseWriter, r *http.Reques
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.SignOut(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// GetSession operation middleware
+func (siw *ServerInterfaceWrapper) GetSession(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetSession(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -461,6 +511,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/sign-in", wrapper.SignIn)
 	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/sign-in/callback", wrapper.SignInCallback)
 	m.HandleFunc(http.MethodDelete+" "+options.BaseURL+"/api/session", wrapper.SignOut)
+	m.HandleFunc(http.MethodGet+" "+options.BaseURL+"/api/session", wrapper.GetSession)
 
 	return m
 }
@@ -513,6 +564,55 @@ func (response SignOut403JSONResponse) VisitSignOutResponse(w http.ResponseWrite
 type SignOut503JSONResponse Error
 
 func (response SignOut503JSONResponse) VisitSignOutResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(503)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSessionRequestObject struct {
+}
+
+type GetSessionResponseObject interface {
+	VisitGetSessionResponse(w http.ResponseWriter) error
+}
+
+type GetSession200JSONResponse Session
+
+func (response GetSession200JSONResponse) VisitGetSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(200)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSession401JSONResponse struct{ ErrorJSONResponse }
+
+func (response GetSession401JSONResponse) VisitGetSessionResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response.ErrorJSONResponse); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type GetSession503JSONResponse Error
+
+func (response GetSession503JSONResponse) VisitGetSessionResponse(w http.ResponseWriter) error {
 
 	var buf bytes.Buffer
 	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
@@ -604,6 +704,9 @@ type StrictServerInterface interface {
 	// SignOut Signs out of this app (not of Microsoft) and clears the cookie.
 	// (DELETE /api/session)
 	SignOut(ctx context.Context, request SignOutRequestObject) (SignOutResponseObject, error)
+	// GetSession The signed-in user, their role and the session's CSRF token.
+	// (GET /api/session)
+	GetSession(ctx context.Context, request GetSessionRequestObject) (GetSessionResponseObject, error)
 	// SignIn A navigation, not an API call. Starts a sign-in with Microsoft.
 	// (GET /api/sign-in)
 	SignIn(ctx context.Context, request SignInRequestObject) (SignInResponseObject, error)
@@ -674,6 +777,30 @@ func (sh *strictHandler) SignOut(w http.ResponseWriter, r *http.Request) {
 		sh.options.ResponseErrorHandlerFunc(w, r, err)
 	} else if validResponse, ok := response.(SignOutResponseObject); ok {
 		if err := validResponse.VisitSignOutResponse(w); err != nil {
+			sh.options.ResponseErrorHandlerFunc(w, r, err)
+		}
+	} else if response != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, fmt.Errorf("unexpected response type: %T", response))
+	}
+}
+
+// GetSession operation middleware
+func (sh *strictHandler) GetSession(w http.ResponseWriter, r *http.Request) {
+	var request GetSessionRequestObject
+
+	handler := func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		return sh.ssi.GetSession(ctx, request.(GetSessionRequestObject))
+	}
+	for _, middleware := range sh.middlewares {
+		handler = middleware(handler, "GetSession")
+	}
+
+	response, err := handler(r.Context(), w, r, request)
+
+	if err != nil {
+		sh.options.ResponseErrorHandlerFunc(w, r, err)
+	} else if validResponse, ok := response.(GetSessionResponseObject); ok {
+		if err := validResponse.VisitGetSessionResponse(w); err != nil {
 			sh.options.ResponseErrorHandlerFunc(w, r, err)
 		}
 	} else if response != nil {
