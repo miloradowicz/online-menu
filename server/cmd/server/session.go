@@ -20,18 +20,21 @@ import (
 // (SPEC §4.3, §13.5).
 const callbackPath = "/api/sign-in/callback"
 
-// requestCookies are our cookies as the request brought them; "" when it brought none.
+// requestCookies is what the session routes need of the request beyond their parameters: our
+// cookies ("" when it brought none), the CSRF header, and the cross-origin check's verdict.
 type requestCookies struct {
 	session, signIn string
+	csrfToken       string // the X-CSRF-Token header
+	crossOrigin     error  // non-nil: a page of another site sent it
 }
 
 type cookiesKey struct{}
 
-// withCookies hands the request's cookies to the handlers, which the generated strict server
-// otherwise doesn't pass on.
+// withCookies hands that to the handlers, which the generated strict server otherwise doesn't pass
+// on.
 func withCookies(f adminapi.StrictHandlerFunc, _ string) adminapi.StrictHandlerFunc {
 	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
-		var c requestCookies
+		c := requestCookies{csrfToken: r.Header.Get(csrfHeader), crossOrigin: crossOrigin.Check(r)}
 		if k, err := r.Cookie(auth.SessionCookie); err == nil {
 			c.session = k.Value
 		}
@@ -191,28 +194,43 @@ func (h *adminHandlers) SignInCallback(ctx context.Context, req adminapi.SignInC
 	}, nil
 }
 
-// SignOut ends this app's session, not the Microsoft one (SPEC §4.3), and clears the cookie.
+// SignOut ends this app's session, not the Microsoft one (SPEC §4.3), and clears the cookie. Any
+// session may, also one without a role; like every DELETE it needs the CSRF token (SPEC §4.4), checked
+// after the session.
 func (h *adminHandlers) SignOut(ctx context.Context, _ adminapi.SignOutRequestObject) (adminapi.SignOutResponseObject, error) {
 	clearSession := auth.ClearCookie(auth.SessionCookie)
 	none := answer{
 		status: http.StatusUnauthorized, body: &adminapi.Error{Code: adminapi.ErrorCodeSessionNone},
 		cookies: []*http.Cookie{clearSession},
 	}
+	unavailable := func(err error) (adminapi.SignOutResponseObject, error) {
+		h.log.Warn("sign-out: the database doesn't answer", "err", err)
+		return adminapi.SignOut503JSONResponse{Code: adminapi.ErrorCodeUnavailable}, nil
+	}
 	c := cookiesFrom(ctx)
 	if c.session == "" {
 		return none, nil
 	}
-	ended, err := queries.New(h.pool).DeleteSession(ctx, auth.Hash(c.session))
+	q := queries.New(h.pool)
+	s, err := q.GetSession(ctx, auth.Hash(c.session))
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return none, nil
 	case err != nil:
-		h.log.Warn("sign-out: the database doesn't answer", "err", err)
-		return adminapi.SignOut503JSONResponse{Code: adminapi.ErrorCodeUnavailable}, nil
-	case !h.now().Before(ended.ExpiresAt):
+		return unavailable(err)
+	case !h.now().Before(s.ExpiresAt):
+		if err := q.EndSession(ctx, s.ID); err != nil {
+			return unavailable(err)
+		}
 		return none, nil // it had expired: deleted all the same
 	}
-	h.log.Info("signed out", "session", ended.ID)
+	if refused := csrfRefusal(c.crossOrigin, c.csrfToken, s.CsrfToken); refused != nil {
+		return *refused, nil // the session stays, and so does its cookie
+	}
+	if err := q.EndSession(ctx, s.ID); err != nil {
+		return unavailable(err)
+	}
+	h.log.Info("signed out", "session", s.ID)
 	return answer{status: http.StatusNoContent, cookies: []*http.Cookie{clearSession}}, nil
 }
 

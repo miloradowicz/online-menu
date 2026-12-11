@@ -517,7 +517,19 @@ query.
   in the Compose setup: a manager made Admin on the fake provider's page was an Admin 33 s after the
   refresh fell due; a disabled account's session ended (AADSTS50057 in the log).
 - **T2.5** CSRF token, `CrossOriginProtection`, `no-store` and `nosniff` on `/api/` answers. The CSP
-  and the frame ban are Caddy's (T12.1; agreed 2026-12-11).
+  and the frame ban are Caddy's (T12.1; agreed 2026-12-11). Done 2026-12-11: in the access check,
+  between the session and the role, `POST`, `PUT`, `PATCH` and `DELETE` need Go's cross-origin check
+  to pass (used as a check only: its own refusal is text) and `X-CSRF-Token` equal to the session's
+  token (constant-time); otherwise 403 `csrf.invalid`. Sign-out (`x-role: none`, any session) does
+  the same in its handler after the session check; a refusal keeps the session and its cookie. Every
+  answer under `/api/` carries both headers; `/health` doesn't. Also here (agreed at review; no task
+  had it): the `/api/` catch-all, 404 `notFound`, and 405 with `Allow` and no body for a path that
+  exists with other methods. `admin.yaml`: `csrf.invalid`, `notFound`, the 403 of `signOut`, the
+  headers and the catch-all in the conventions; the token header isn't declared per operation (the
+  GUI adds it to every call). Tests: every token and origin case through stand-in operations and
+  through sign-out, in the order session → CSRF → role; the headers on JSON, errors, redirects and
+  the catch-all. Checked by hand in the Compose setup: sign-out without the token or from another
+  site 403, with it 204; the catch-all and a wrong method answered as above.
 - **T2.6** `GET /api/session`: user, role, CSRF token (the name the agreed API conventions use; was
   `GET /me`).
 
@@ -810,7 +822,9 @@ Starts once T7.1 is written down; uses `tvsim` and the server to check itself.
 ### M12 — Production deployment
 - **T12.1** Caddy image with the GUI (an allow-list `.dockerignore`, as in T1.5); Caddyfile (TLS-ALPN,
   HSTS, CSP with the frame ban (`frame-ancestors 'none'`, SPEC §4.4), `/api` proxy); the Caddy data
-  mount.
+  mount. The proxy must pass the browser's `Host` on unchanged (Caddy's default): the server's
+  cross-origin check compares `Origin` with it (T2.5); a test through Caddy shows a sign-out from the
+  GUI's page passes.
 - **T12.2** Release workflow (SPEC §14.1, §14.6), two tracks:
   - the system (server, GUI, `deploy/`), only when it changed since the last release (skipped when
     everything changed lies under `tv/`, `docs/`, `poc/` or in Markdown files): a pull request to

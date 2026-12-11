@@ -18,7 +18,9 @@ import (
 
 // Defines values for ErrorCode.
 const (
+	ErrorCodeCsrfInvalid         ErrorCode = "csrf.invalid"
 	ErrorCodeInternal            ErrorCode = "internal"
+	ErrorCodeNotFound            ErrorCode = "notFound"
 	ErrorCodeRequestMalformed    ErrorCode = "request.malformed"
 	ErrorCodeRequestUnknownField ErrorCode = "request.unknownField"
 	ErrorCodeRoleNotAllowed      ErrorCode = "role.notAllowed"
@@ -29,7 +31,11 @@ const (
 // Valid indicates whether the value is a known member of the ErrorCode enum.
 func (e ErrorCode) Valid() bool {
 	switch e {
+	case ErrorCodeCsrfInvalid:
+		return true
 	case ErrorCodeInternal:
+		return true
+	case ErrorCodeNotFound:
 		return true
 	case ErrorCodeRequestMalformed:
 		return true
@@ -486,6 +492,20 @@ func (response SignOut401JSONResponse) VisitSignOutResponse(w http.ResponseWrite
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(401)
+	_, err := buf.WriteTo(w)
+	return err
+}
+
+type SignOut403JSONResponse Error
+
+func (response SignOut403JSONResponse) VisitSignOutResponse(w http.ResponseWriter) error {
+
+	var buf bytes.Buffer
+	if err := runtime.JSONMarshalWrite(&buf, response); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(403)
 	_, err := buf.WriteTo(w)
 	return err
 }

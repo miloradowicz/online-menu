@@ -69,6 +69,12 @@ var probeRoles = map[string]adminapi.OperationRole{
 // the answer and, when the handler was reached, the session it found.
 func probe(t *testing.T, h *adminHandlers, operation, cookie string) (*httptest.ResponseRecorder, *session) {
 	t.Helper()
+	return probeWith(t, h, http.MethodGet, operation, cookie, nil)
+}
+
+// probeWith is probe with another method and headers.
+func probeWith(t *testing.T, h *adminHandlers, method, operation, cookie string, header http.Header) (*httptest.ResponseRecorder, *session) {
+	t.Helper()
 	var reached *session
 	handler := func(ctx context.Context, w http.ResponseWriter, _ *http.Request, _ any) (any, error) {
 		s, _ := sessionFrom(ctx)
@@ -76,7 +82,12 @@ func probe(t *testing.T, h *adminHandlers, operation, cookie string) (*httptest.
 		w.WriteHeader(http.StatusOK)
 		return nil, nil
 	}
-	r := httptest.NewRequest(http.MethodGet, "/api/probe", nil)
+	r := httptest.NewRequest(method, "/api/probe", nil)
+	for k, vs := range header {
+		for _, v := range vs {
+			r.Header.Add(k, v) // canonical, as a header read off the wire is
+		}
+	}
 	if cookie != "" {
 		r.AddCookie(&http.Cookie{Name: auth.SessionCookie, Value: cookie})
 	}
@@ -86,6 +97,56 @@ func probe(t *testing.T, h *adminHandlers, operation, cookie string) (*httptest.
 		t.Fatalf("%s: the middleware returned %v, %v; want nil, nil (the answer is written)", operation, resp, err)
 	}
 	return w, reached
+}
+
+// testCSRF checks the CSRF token and the cross-origin check on state-changing calls (SPEC §4.4), in
+// their place between the session and the role.
+func testCSRF(t *testing.T, st signInSetup, h *adminHandlers, cookie map[string]string) {
+	token := func(c string) string {
+		s, _ := sessionOf(t, st.s, c)
+		return s.CsrfToken
+	}
+	manager, admin, noRole := cookie[managerID], cookie[adminID], cookie[noRoleID]
+	with := func(token string, more ...string) http.Header {
+		h := http.Header{csrfHeader: {token}}
+		for i := 0; i < len(more); i += 2 {
+			h.Set(more[i], more[i+1])
+		}
+		return h
+	}
+	for _, tt := range []struct {
+		name, method, operation, cookie string
+		header                          http.Header
+		status                          int
+		code                            adminapi.ErrorCode
+	}{
+		{"GET needs no token", http.MethodGet, "Manage", manager, nil, http.StatusOK, ""},
+		{"HEAD needs no token", http.MethodHead, "Manage", manager, nil, http.StatusOK, ""},
+		{"no token", http.MethodDelete, "Manage", manager, nil, http.StatusForbidden, adminapi.ErrorCodeCsrfInvalid},
+		{"an empty token", http.MethodPost, "Manage", manager, with(""), http.StatusForbidden, adminapi.ErrorCodeCsrfInvalid},
+		{"a wrong token", http.MethodPatch, "Manage", manager, with("wrong"), http.StatusForbidden, adminapi.ErrorCodeCsrfInvalid},
+		{"another session's token", http.MethodPut, "Manage", manager, with(token(admin)), http.StatusForbidden, adminapi.ErrorCodeCsrfInvalid},
+		{"from another site", http.MethodPost, "Manage", manager, with(token(manager), "Sec-Fetch-Site", "cross-site"), http.StatusForbidden, adminapi.ErrorCodeCsrfInvalid},
+		{"from another origin", http.MethodPost, "Manage", manager, with(token(manager), "Origin", "https://elsewhere.example"), http.StatusForbidden, adminapi.ErrorCodeCsrfInvalid},
+		{"POST", http.MethodPost, "Manage", manager, with(token(manager)), http.StatusOK, ""},
+		{"PUT", http.MethodPut, "Manage", manager, with(token(manager)), http.StatusOK, ""},
+		{"PATCH from our page", http.MethodPatch, "Manage", manager, with(token(manager), "Sec-Fetch-Site", "same-origin", "Origin", "http://example.com"), http.StatusOK, ""},
+		{"DELETE, Admin's", http.MethodDelete, "Administer", admin, with(token(admin)), http.StatusOK, ""},
+		{"the session comes first", http.MethodDelete, "Manage", "", nil, http.StatusUnauthorized, adminapi.ErrorCodeSessionNone},
+		{"the token before the role", http.MethodDelete, "Administer", manager, nil, http.StatusForbidden, adminapi.ErrorCodeCsrfInvalid},
+		{"then the role", http.MethodDelete, "Administer", manager, with(token(manager)), http.StatusForbidden, adminapi.ErrorCodeRoleNotAllowed},
+		{"no role, with its token", http.MethodDelete, "Manage", noRole, with(token(noRole)), http.StatusForbidden, adminapi.ErrorCodeRoleNotAllowed},
+		{"none needs no token", http.MethodDelete, "Open", "", nil, http.StatusOK, ""},
+	} {
+		w, reached := probeWith(t, h, tt.method, tt.operation, tt.cookie, tt.header)
+		if w.Code != tt.status {
+			t.Errorf("%s: %d %s, want %d", tt.name, w.Code, w.Body, tt.status)
+			continue
+		}
+		if tt.code != "" && (errorIn(t, w.Body.String()).Code != tt.code || reached != nil) {
+			t.Errorf("%s: %s, handler reached %v; want %s, not reached", tt.name, w.Body, reached != nil, tt.code)
+		}
+	}
 }
 
 // TestAccess checks the order of checks of SPEC §4.4 and the roles of §4.2, with sessions signed in
@@ -156,6 +217,8 @@ func TestAccess(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("CSRF", func(t *testing.T) { testCSRF(t, st, h, cookie) })
 
 	// The database down: 503 unavailable, and the cookie kept, since the session may still be there.
 	st.s.pool.Close()

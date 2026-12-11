@@ -54,9 +54,16 @@ info:
     `{items, next}`; `next` is left out on the last page.
 
     **CSRF** (SPEC §4.4). Every `POST`, `PUT`, `PATCH` and `DELETE` carries the session's token in the
-    header `X-CSRF-Token`, which `GET /api/session` gives; missing or wrong: 403 `csrf.invalid`. A `GET`
-    never changes anything, except the two sign-in routes: they are page navigations, not API calls,
-    answer redirects, never JSON, and record a sign-in attempt, then a session (SPEC §4.3).
+    header `X-CSRF-Token`, which `GET /api/session` gives; missing or wrong: 403 `csrf.invalid`. One
+    sent by a page of another site is refused the same way, whatever its token (Go's cross-origin
+    check, from the browser's `Sec-Fetch-Site` or `Origin`). Checked after the session, before the
+    role. A `GET` never changes anything, except the two sign-in routes: they are page navigations,
+    not API calls, answer redirects, never JSON, and record a sign-in attempt, then a session (SPEC
+    §4.3).
+
+    **Every `/api/` answer** carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`
+    (SPEC §4.4). A path under `/api/` that no endpoint has answers 404 `notFound`; a path that exists,
+    with another method, answers 405 with `Allow` and no body.
 
 tags:
   - name: operations
@@ -138,6 +145,7 @@ paths:
       responses:
         "204": { description: Signed out. }
         "401": { $ref: "#/components/responses/Error" } # session.none
+        "403": { $ref: "#/components/responses/Error" } # csrf.invalid
         "503": { $ref: "#/components/responses/Error" } # unavailable
 
 components:
@@ -209,6 +217,14 @@ components:
           description: >-
             403. The session's role may not use this endpoint, or the session has no role (the Not
             authorized page, SPEC §4.1). No params.
+        - title: CsrfInvalid
+          const: csrf.invalid
+          description: >-
+            403. A POST, PUT, PATCH or DELETE without the session's token in `X-CSRF-Token`, with a
+            wrong one, or sent by a page of another site (SPEC §4.4). No params.
+        - title: NotFound
+          const: notFound
+          description: 404. No endpoint at this path under `/api/`. No params.
         - title: Internal
           const: internal
           description: >-

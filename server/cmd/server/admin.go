@@ -54,9 +54,48 @@ func adminHandler(h *adminHandlers, mux *http.ServeMux) http.Handler {
 		RequestErrorHandlerFunc:  badRequest,
 		ResponseErrorHandlerFunc: h.internalError,
 	})
-	return adminapi.HandlerWithOptions(strictHandler, adminapi.StdHTTPServerOptions{
+	routes := adminapi.HandlerWithOptions(strictHandler, adminapi.StdHTTPServerOptions{
 		BaseRouter: mux, ErrorHandlerFunc: badRequest,
 	})
+	mux.HandleFunc(apiPrefix, apiNotFound(mux))
+	return apiHeaders(routes)
+}
+
+// apiPrefix is the admin API's part of the site: all Caddy forwards (api/admin.yaml).
+const apiPrefix = "/api/"
+
+// apiHeaders sets the headers every /api/ answer carries (SPEC §4.4): never cached, never read as
+// another type than it says. The CSP and the frame ban protect the GUI's pages, so Caddy sets them.
+func apiHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, apiPrefix) || r.URL.Path == strings.TrimSuffix(apiPrefix, "/") {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// apiNotFound answers a request under /api/ that no endpoint takes, instead of the mux's text: 404
+// notFound for a path no endpoint has; 405 with Allow and no body for one that exists with other
+// methods.
+func apiNotFound(mux *http.ServeMux) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var allow []string
+		for _, m := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			other := r.Clone(r.Context())
+			other.Method = m
+			if _, pattern := mux.Handler(other); pattern != "" && pattern != apiPrefix {
+				allow = append(allow, m)
+			}
+		}
+		if len(allow) > 0 {
+			w.Header().Set("Allow", strings.Join(allow, ", "))
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		writeError(w, http.StatusNotFound, adminapi.Error{Code: adminapi.ErrorCodeNotFound})
+	}
 }
 
 // GetHealth answers the health endpoint: 200 when the database answers, 503 when it doesn't. The

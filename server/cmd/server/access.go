@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"net/http"
@@ -44,10 +45,37 @@ func allows(op adminapi.OperationRole, role string) bool {
 	return false
 }
 
+// csrfHeader is the header a state-changing call carries the session's CSRF token in (SPEC §4.4).
+const csrfHeader = "X-CSRF-Token"
+
+// crossOrigin is Go's cross-origin check: it refuses a state-changing request a browser sent from a
+// page of another site (Sec-Fetch-Site, or else Origin against Host). Used only as a check, since its
+// own refusal is text. Behind Caddy it relies on Caddy passing the browser's Host on, its default.
+var crossOrigin = http.NewCrossOriginProtection()
+
+// changes says whether a request of this method may change something, and so needs the CSRF token.
+func changes(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+// csrfRefusal returns the 403 csrf.invalid answer for a state-changing request that a page of another
+// site sent (crossOriginErr) or whose token isn't the session's, or nil when it passes.
+func csrfRefusal(crossOriginErr error, sent, token string) *answer {
+	if crossOriginErr == nil && sent != "" && subtle.ConstantTimeCompare([]byte(sent), []byte(token)) == 1 {
+		return nil
+	}
+	return &answer{status: http.StatusForbidden, body: &adminapi.Error{Code: adminapi.ErrorCodeCsrfInvalid}}
+}
+
 // access is the server's authorization (SPEC §4.4): a middleware for every operation, given each
 // operation's role (adminapi.OperationRoles, generated from api/admin.yaml). An operation of role none
-// passes untouched. Every other one needs a session (401 session.none), then [T2.5: the CSRF token],
-// then a role that allows it (403 role.notAllowed); its handler finds the session in the context. An
+// passes untouched. Every other one needs a session (401 session.none), then for POST, PUT, PATCH and
+// DELETE the CSRF token and the cross-origin check (403 csrf.invalid), then a role that allows it
+// (403 role.notAllowed); its handler finds the session in the context. An
 // operation missing from the table is a fault in the server, refused with 500 internal: never let
 // through.
 func (h *adminHandlers) access(roles map[string]adminapi.OperationRole) adminapi.StrictMiddlewareFunc {
@@ -96,7 +124,11 @@ func (h *adminHandlers) check(ctx context.Context, r *http.Request, op adminapi.
 		return session{}, none // the refresh job (T2.4) deletes it
 	}
 	s := session{ID: row.ID, UserID: row.UserID, UserName: row.UserName, Role: deref(row.Role), CSRFToken: row.CsrfToken}
-	// T2.5: the CSRF token and the cross-origin check for POST, PUT, PATCH and DELETE go here (SPEC §4.4).
+	if changes(r.Method) {
+		if refused := csrfRefusal(crossOrigin.Check(r), r.Header.Get(csrfHeader), s.CSRFToken); refused != nil {
+			return session{}, refused
+		}
+	}
 	if !allows(op, s.Role) {
 		return session{}, &answer{status: http.StatusForbidden, body: &adminapi.Error{Code: adminapi.ErrorCodeRoleNotAllowed}}
 	}

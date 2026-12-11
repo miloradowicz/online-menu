@@ -60,10 +60,23 @@ type browser struct {
 	admin   string // the admin listener, standing in for the GUI's origin
 	cookies map[string]*http.Cookie
 	set     []*http.Cookie // the last answer's cookies
+	header  http.Header    // sent to the admin listener: the CSRF token, an Origin
 }
 
 func newBrowser(t *testing.T, st signInSetup) *browser {
-	return &browser{t: t, admin: "http://" + st.cfg.AdminAddr, cookies: map[string]*http.Cookie{}}
+	return &browser{t: t, admin: "http://" + st.cfg.AdminAddr, cookies: map[string]*http.Cookie{}, header: http.Header{}}
+}
+
+// takeToken sets the CSRF token of the browser's session, from the database (GET /api/session gives
+// it from T2.6), to be sent with every request.
+func (b *browser) takeToken(s *server) {
+	b.t.Helper()
+	var token string
+	if err := s.pool.QueryRow(b.t.Context(), "SELECT csrf_token FROM sessions WHERE token_hash = $1",
+		auth.Hash(b.cookies[auth.SessionCookie].Value)).Scan(&token); err != nil {
+		b.t.Fatal(err)
+	}
+	b.header.Set(csrfHeader, token)
 }
 
 var noFollow = &http.Client{
@@ -83,6 +96,11 @@ func (b *browser) do(method, addr string) (*http.Response, string) {
 	if strings.HasPrefix(addr, b.admin) {
 		for _, c := range b.cookies {
 			req.AddCookie(&http.Cookie{Name: c.Name, Value: c.Value})
+		}
+		for k, vs := range b.header {
+			for _, v := range vs {
+				req.Header.Add(k, v)
+			}
 		}
 	}
 	resp, err := noFollow.Do(req)
@@ -466,6 +484,7 @@ func TestSignOut(t *testing.T) {
 	b.signIn("")
 	kept := newBrowser(t, st)
 	kept.signIn("") // another browser's session stays
+	b.takeToken(st.s)
 
 	stale := b.cookies[auth.SessionCookie]
 	resp, body := b.do(http.MethodDelete, b.admin+"/api/session")
@@ -487,6 +506,49 @@ func TestSignOut(t *testing.T) {
 	resp, body = newBrowser(t, st).do(http.MethodDelete, b.admin+"/api/session")
 	if resp.StatusCode != http.StatusUnauthorized || errorIn(t, body).Code != adminapi.ErrorCodeSessionNone {
 		t.Errorf("DELETE without a cookie = %d %s, want 401 session.none", resp.StatusCode, body)
+	}
+}
+
+// TestSignOutCSRF checks that sign-out, like every DELETE, needs the session's CSRF token and a page
+// of our own (SPEC §4.4), and that a refusal leaves the session and its cookie.
+func TestSignOutCSRF(t *testing.T) {
+	st := startSignIn(t)
+	other := newBrowser(t, st)
+	other.signIn("")
+	other.takeToken(st.s)
+	st.idp.SignInAs(noRoleID) // any session may sign out, also one without a role
+	b := newBrowser(t, st)
+	b.signIn("")
+	b.takeToken(st.s)
+	token := b.header.Get(csrfHeader)
+
+	for _, tt := range []struct {
+		name   string
+		header http.Header
+	}{
+		{"no token", http.Header{}},
+		{"a wrong token", http.Header{csrfHeader: {"wrong"}}},
+		{"another session's token", http.Header{csrfHeader: {other.header.Get(csrfHeader)}}},
+		{"from another site", http.Header{csrfHeader: {token}, "Sec-Fetch-Site": {"cross-site"}}},
+		{"from another origin", http.Header{csrfHeader: {token}, "Origin": {"https://elsewhere.example"}}},
+	} {
+		b.header = tt.header
+		resp, body := b.do(http.MethodDelete, b.admin+"/api/session")
+		if resp.StatusCode != http.StatusForbidden || errorIn(t, body).Code != adminapi.ErrorCodeCsrfInvalid {
+			t.Errorf("%s: DELETE = %d %s, want 403 csrf.invalid", tt.name, resp.StatusCode, body)
+		}
+		if len(b.set) != 0 || count(t, st.s, "sessions") != 2 {
+			t.Errorf("%s: cookies set %v, %d sessions; want the session and its cookie kept", tt.name, b.set, count(t, st.s, "sessions"))
+		}
+	}
+
+	// From our own page: the browser says same-origin and names our origin.
+	b.header = http.Header{csrfHeader: {token}, "Sec-Fetch-Site": {"same-origin"}, "Origin": {b.admin}}
+	if resp, body := b.do(http.MethodDelete, b.admin+"/api/session"); resp.StatusCode != http.StatusNoContent {
+		t.Errorf("DELETE with the token from our page = %d %s, want 204", resp.StatusCode, body)
+	}
+	if n := count(t, st.s, "sessions"); n != 1 {
+		t.Errorf("%d sessions, want the other browser's only", n)
 	}
 }
 
@@ -539,8 +601,9 @@ func TestSessionSurvivesRestart(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- first.serve(ctx) }()
-	b := &browser{t: t, admin: "http://" + first.adminLn.Addr().String(), cookies: map[string]*http.Cookie{}}
+	b := &browser{t: t, admin: "http://" + first.adminLn.Addr().String(), cookies: map[string]*http.Cookie{}, header: http.Header{}}
 	b.signIn("")
+	b.takeToken(first)
 	stop()
 	if err := <-done; err != nil {
 		t.Fatal(err)
