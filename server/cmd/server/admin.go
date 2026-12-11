@@ -46,10 +46,11 @@ type adminHandlers struct {
 
 var _ adminapi.StrictServerInterface = (*adminHandlers)(nil)
 
-// adminHandler returns the admin API's routes on mux, with error answers that are codes, never text
-// (SPEC §11.13).
+// adminHandler returns the admin API's routes on mux, each behind its role's check (access), with
+// error answers that are codes, never text (SPEC §11.13).
 func adminHandler(h *adminHandlers, mux *http.ServeMux) http.Handler {
-	strictHandler := adminapi.NewStrictHandlerWithOptions(h, []adminapi.StrictMiddlewareFunc{withCookies}, adminapi.StrictHTTPServerOptions{
+	middlewares := []adminapi.StrictMiddlewareFunc{withCookies, h.access(adminapi.OperationRoles)} // the last runs first
+	strictHandler := adminapi.NewStrictHandlerWithOptions(h, middlewares, adminapi.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  badRequest,
 		ResponseErrorHandlerFunc: h.internalError,
 	})

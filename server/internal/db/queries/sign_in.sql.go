@@ -103,6 +103,34 @@ func (q *Queries) DeleteSession(ctx context.Context, tokenHash []byte) (DeleteSe
 	return i, err
 }
 
+const getSession = `-- name: GetSession :one
+SELECT id, user_id, user_name, role, csrf_token, expires_at FROM sessions WHERE token_hash = $1
+`
+
+type GetSessionRow struct {
+	ID        uuid.UUID
+	UserID    uuid.UUID
+	UserName  string
+	Role      *string
+	CsrfToken string
+	ExpiresAt time.Time
+}
+
+// The session the cookie names, expired or not: the caller compares expires_at with its clock.
+func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (GetSessionRow, error) {
+	row := q.db.QueryRow(ctx, getSession, tokenHash)
+	var i GetSessionRow
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.UserName,
+		&i.Role,
+		&i.CsrfToken,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const takeSignInAttempt = `-- name: TakeSignInAttempt :one
 DELETE FROM sign_in_attempts WHERE binding_hash = $1 AND state = $2
 RETURNING binding_hash, state, nonce, pkce_verifier, return_to, expires_at

@@ -17,6 +17,10 @@ INSERT INTO sessions (
     created_at, expires_at, role_checked_at, refresh_due_at
 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11);
 
+-- name: GetSession :one
+-- The session the cookie names, expired or not: the caller compares expires_at with its clock.
+SELECT id, user_id, user_name, role, csrf_token, expires_at FROM sessions WHERE token_hash = $1;
+
 -- name: DeleteSession :one
 -- Ends the session the cookie names, expired or not, and says which it was.
 DELETE FROM sessions WHERE token_hash = $1

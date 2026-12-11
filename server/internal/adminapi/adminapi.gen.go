@@ -21,6 +21,7 @@ const (
 	ErrorCodeInternal            ErrorCode = "internal"
 	ErrorCodeRequestMalformed    ErrorCode = "request.malformed"
 	ErrorCodeRequestUnknownField ErrorCode = "request.unknownField"
+	ErrorCodeRoleNotAllowed      ErrorCode = "role.notAllowed"
 	ErrorCodeSessionNone         ErrorCode = "session.none"
 	ErrorCodeUnavailable         ErrorCode = "unavailable"
 )
@@ -33,6 +34,8 @@ func (e ErrorCode) Valid() bool {
 	case ErrorCodeRequestMalformed:
 		return true
 	case ErrorCodeRequestUnknownField:
+		return true
+	case ErrorCodeRoleNotAllowed:
 		return true
 	case ErrorCodeSessionNone:
 		return true

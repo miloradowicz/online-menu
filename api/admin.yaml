@@ -15,7 +15,8 @@ info:
     collection, edits are `PATCH`, deletion is `DELETE`. An action with its own rules and history entry
     (SPEC §6.7) is a `POST` to a path named after it (`/api/stores/{id}/archive`), never a field changed
     by `PATCH`. Each endpoint gives its role (`manager` or `admin`, SPEC §4.2) in `x-role`; `none`
-    marks the session and sign-in routes, which need no role.
+    marks the session and sign-in routes and `/health`, which need no role. `manager` lets managers
+    and admins in, `admin` admins only. Code generation fails on an endpoint without one.
 
     **JSON.** Names in camelCase. Ids are lowercase UUID strings. Times are UTC in RFC 3339 with `Z`;
     dates without a time are `YYYY-MM-DD`. Enumerated values are lowerCamel codes, never display text.
@@ -72,6 +73,7 @@ paths:
     get:
       operationId: getHealth
       tags: [operations]
+      x-role: none
       summary: Whether the server and its database work, and the server's version.
       description: |
         Outside `/api/`, so not reachable through Caddy. No session, no CSRF token. The database check
@@ -202,6 +204,11 @@ components:
           description: >-
             401. No session cookie, an unknown one, or the session expired or ended. The cookie is
             cleared. No params.
+        - title: RoleNotAllowed
+          const: role.notAllowed
+          description: >-
+            403. The session's role may not use this endpoint, or the session has no role (the Not
+            authorized page, SPEC §4.1). No params.
         - title: Internal
           const: internal
           description: >-
