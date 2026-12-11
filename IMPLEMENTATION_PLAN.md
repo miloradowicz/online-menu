@@ -565,7 +565,17 @@ query.
   class, the joiner, trimming and collapsing, descriptions' line breaks; the codes against
   `admin.yaml`'s list.
 - **T3.2** Schema and sqlc for franchises and stores, with `name_key` partial unique indexes, `revision`
-  and UUIDv7.
+  and UUIDv7. Done 2026-12-12 (schema reviewed the same day): migration `00002_franchises_stores`.
+  Plain unique indexes `franchises (name_key)` and `stores (franchise_id, name_key)`, since archived
+  ones count; `status` as text with a check; no description is NULL; length checks as a backstop in
+  characters; the store's foreign key without cascade, since deletion goes through code that logs
+  each store; no times (the history log has them). **The franchise's required menu plan comes in
+  T5.7**: its migration creates the default menu plan and points every franchise at it (agreed at
+  review; SPEC §5.2's outcome holds, only the order differs). Queries: create, get and lock (`FOR
+  UPDATE`) for each table; the operations' queries come with T3.4 and T3.5. Database tests: the rows
+  as created; names clashing across case, within a franchise for stores, archived ones too; each
+  check; the foreign key both ways; concurrent inserts (a waiting second insert fails when the first
+  commits; of eight racers, one wins), which meets M3's concurrency criterion.
 - **T3.3** History log: table with the UPDATE/DELETE trigger, a writer used inside transactions,
   snapshots, `caused_by`, and id resolution for display (live, renamed since, deleted). Decide here
   whether current user names need a table of users seen at sign-in (SPEC §16).
@@ -619,7 +629,9 @@ query.
 - **T5.7** Menu update plans (SPEC §5.11, §6.8):
   - the plan entity: name unique per kind, schedule (at once; one-off in the future; recurring with at
     least one weekday and one time), entered in the viewer's time zone, stored and executed in UTC; the
-    default menu plan (starting as every day at 21:00 UTC; at once or recurring only, never deleted); plans on franchises (required) and
+    default menu plan (starting as every day at 21:00 UTC; at once or recurring only, never deleted); plans on franchises (required;
+    the column and its migration come here, every existing franchise pointed at the default plan,
+    agreed at T3.2) and
     slots (optional); TVs have none;
   - live and pending versions of slots and placeholder sets (a new slot's first image, and a change
     that brings a placeholder set back while none of that orientation is live, i.e. the creating upload

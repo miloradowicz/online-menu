@@ -10,6 +10,15 @@ import (
 	"github.com/google/uuid"
 )
 
+type Franchise struct {
+	ID          uuid.UUID
+	Name        string
+	NameKey     string
+	Description *string
+	Status      string
+	Revision    int32
+}
+
 type Session struct {
 	ID            uuid.UUID
 	TokenHash     []byte
@@ -31,4 +40,14 @@ type SignInAttempt struct {
 	PkceVerifier string
 	ReturnTo     string
 	ExpiresAt    time.Time
+}
+
+type Store struct {
+	ID          uuid.UUID
+	FranchiseID uuid.UUID
+	Name        string
+	NameKey     string
+	Description *string
+	Status      string
+	Revision    int32
 }
