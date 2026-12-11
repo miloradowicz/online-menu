@@ -3,8 +3,11 @@
 //
 //	dev/secrets/                         the server's secrets folder (OTM_SECRETS_DIR)
 //	  root.server-ca.tv-listener.crt/.key a test TV listener chain, valid for a year
-//	  server.json                         {}: every setting at its default
+//	  server.json                         the GUI's origin and the fake OpenID provider; limits at
+//	                                      their defaults
 //	dev/db_password                       a random database password, mounted into server and db
+//	dev/entra_client_secret               a random client secret, mounted into server and fakeidp
+//	dev/token_key                         a random refresh-token key, mounted into server
 //
 // Run it once from anywhere in the repository: go -C server run ./cmd/devsecrets. It refuses to
 // overwrite: delete dev/ (and the database volume, which keeps the old password) to start again.
@@ -15,6 +18,7 @@ package main
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -30,6 +34,17 @@ import (
 
 // composeFile marks the repository root, where dev/ is written.
 const composeFile = "compose.yaml"
+
+// serverJSON is the development server's configuration: no Caddy, so the GUI's origin is the admin
+// listener; the issuer, client ID and callback are cmd/fakeidp's defaults, which compose.yaml runs.
+const serverJSON = `{
+  "guiOrigin": "http://localhost:8080",
+  "oidc": {
+    "issuer": "http://localhost:8081",
+    "clientId": "online-tv-menu-dev"
+  }
+}
+`
 
 func main() {
 	dir, err := write()
@@ -65,11 +80,17 @@ func write() (string, error) {
 
 	c := pkitest.NewChain(fatal{}, pkitest.Options{Validity: 365 * 24 * time.Hour, ListenerNames: []string{"server"}})
 	pkitest.Write(fatal{}, secrets, pki.ListenerCertFile, pki.ListenerKeyFile, c.Listener.Key, c.Listener, c.Intermediate, c.Root)
-	if err := os.WriteFile(filepath.Join(secrets, config.FileName), []byte("{}\n"), 0o600); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(filepath.Join(dev, "db_password"), []byte(rand.Text()+"\n"), 0o600); err != nil {
-		return "", err
+	key := make([]byte, config.TokenKeySize)
+	rand.Read(key)
+	for _, f := range []struct{ path, content string }{
+		{filepath.Join(secrets, config.FileName), serverJSON},
+		{filepath.Join(dev, "db_password"), rand.Text() + "\n"},
+		{filepath.Join(dev, "entra_client_secret"), rand.Text() + "\n"},
+		{filepath.Join(dev, "token_key"), base64.StdEncoding.EncodeToString(key) + "\n"},
+	} {
+		if err := os.WriteFile(f.path, []byte(f.content), 0o600); err != nil {
+			return "", err
+		}
 	}
 	return dev, nil
 }

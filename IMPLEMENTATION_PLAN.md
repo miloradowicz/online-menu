@@ -462,7 +462,26 @@ query.
 - **T2.2** Sign-in, callback and sign-out (authorization code with PKCE, state, nonce, the attempt
   bound by a cookie and used once, `prompt=select_account`). Sessions in Postgres, cookies stored as
   hashes. Cookies `__Host-`, Secure, HttpOnly, SameSite=Lax. Return to the originally requested page
-  (local paths only). Sign-out ends this app's session only.
+  (local paths only). Sign-out ends this app's session only. Done 2026-12-11: migration
+  `00001_sign_in.sql` as reviewed; sqlc v1.31.1 wired up (`go.mod` tool directive, queries in
+  `internal/db/queries`, generated code committed and checked by CI's generation step; it runs on
+  Windows without cgo); `internal/auth` (tokens and their hashes, cookies, the return-page check,
+  which also refuses control characters, the claim → role mapping, AES-GCM sealing with the session
+  id as associated data, the OpenID client). The provider's discovery is read at the first sign-in,
+  not at start, so the server starts while Entra can't be reached. Configuration: `guiOrigin`,
+  `oidc.issuer`, `oidc.clientId` in `server.json` (https, or http to this machine only), the secret
+  files `OTM_ENTRA_CLIENT_SECRET_FILE` and `OTM_TOKEN_KEY_FILE` (32 bytes, standard base64);
+  `devsecrets` writes them, and Compose runs `cmd/fakeidp` (`go run` in the Go image) in the
+  server's network namespace, so `http://localhost:8081` is one issuer address for the browser and
+  the server. `admin.yaml`: `signIn`, `signInCallback` (also takes `error_description`, for the log),
+  `signOut`; codes `session.none` and `unavailable`; `SignInError`; the shared `Error` response.
+  `access_denied` → `signIn.cancelled`. A callback that matches no attempt leaves the attempt cookie
+  (it may be a later tab's); a new sign-in ends the session the browser still held. Left to their
+  tasks: the CSRF check on `DELETE /api/session` (T2.5), `GET /api/session` with its schemas (T2.6),
+  role enforcement (T2.3), the refresh job (T2.4), and the codes `csrf.invalid`, `role.notAllowed`,
+  `notFound` with the `/api/` catch-all. Checked by hand in the Compose setup: sign-in as the Admin
+  account lands on the requested page with a session (role admin), sign-out answers 204 and then 401
+  `session.none`; the account with no role gets a session with no role (SPEC §4.3).
 - **T2.3** Roles from the `roles` claim; Admin wins; a user in neither role gets "not authorized". The
   route → role table is tested against SPEC §4.2 (e.g. menu plans for managers too, including deletion;
   app plans and the display path setting for Admins only).

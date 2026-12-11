@@ -4,8 +4,9 @@
 //     path of the secrets folder, the listeners' addresses, the database's address, and the paths of
 //     the secret files;
 //   - one JSON file in the secrets folder, server.json: the deployment's own settings, none of them
-//     secret;
-//   - one file per secret (agreed 2026-12-09), e.g. the database password, mounted by Compose and
+//     secret (the GUI's origin, the OpenID issuer and client ID, the limits);
+//   - one file per secret (agreed 2026-12-09): the database password, the Entra client credential
+//     and the refresh-token key, each mounted by Compose and
 //     named in the environment by its path. No secret is in the environment itself, which anyone who
 //     can inspect the container can read, and one file can be mounted into every container that
 //     needs it.
@@ -19,6 +20,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -47,7 +49,16 @@ const (
 	EnvDatabaseURL = "OTM_DATABASE_URL"
 	// EnvDatabasePasswordFile holds the absolute path of the file holding the database password.
 	EnvDatabasePasswordFile = "OTM_DATABASE_PASSWORD_FILE"
+	// EnvEntraClientSecretFile holds the absolute path of the file holding the Entra client
+	// credential (SPEC §3.7).
+	EnvEntraClientSecretFile = "OTM_ENTRA_CLIENT_SECRET_FILE"
+	// EnvTokenKeyFile holds the absolute path of the file holding the key that encrypts refresh
+	// tokens: 32 random bytes in standard base64 (SPEC §4.3).
+	EnvTokenKeyFile = "OTM_TOKEN_KEY_FILE"
 )
+
+// TokenKeySize is the refresh-token key's size in bytes: an AES-256 key.
+const TokenKeySize = 32
 
 // The listeners' default addresses: every interface of the container.
 const (
@@ -67,6 +78,24 @@ type Config struct {
 	DatabaseURL      string // without the password
 	DatabasePassword Secret
 	Limits           Limits
+
+	// GUIOrigin is the GUI's origin, e.g. https://menu.example.com; the sign-in's redirect address is
+	// below it (SPEC §3.7).
+	GUIOrigin string
+	OIDC      OIDC
+	// EntraClientSecret is the client credential, from its own file.
+	EntraClientSecret Secret
+	// TokenKey is the refresh-token key, base64 as in its file; its decoded size is checked.
+	TokenKey Secret
+}
+
+// OIDC is the sign-in's OpenID provider: Entra, or the fake provider in development (SPEC §3.7).
+type OIDC struct {
+	// Issuer is the issuer address, e.g. https://login.microsoftonline.com/<tenant ID>/v2.0, which
+	// pins the tenant.
+	Issuer string
+	// ClientID is the application (client) ID.
+	ClientID string
 }
 
 // Limits are the limits per network address (SPEC §9.2). They are raised when the stores reach the
@@ -103,6 +132,11 @@ var defaultLimits = Limits{RegistrationRequestsPerMinute: 20, OpenPendingStreams
 // file is the configuration file's shape. A nil pointer is a setting left out (or null), which keeps
 // its default.
 type file struct {
+	GUIOrigin *string `json:"guiOrigin"`
+	OIDC      struct {
+		Issuer   *string `json:"issuer"`
+		ClientID *string `json:"clientId"`
+	} `json:"oidc"`
 	LimitsPerAddress struct {
 		RegistrationRequestsPerMinute *int `json:"registrationRequestsPerMinute"`
 		OpenPendingStreams            *int `json:"openPendingStreams"`
@@ -143,10 +177,24 @@ func Load(getenv func(string) string) (Config, error) {
 	if err := checkDatabaseURL(cfg.DatabaseURL); err != nil {
 		errs = append(errs, fmt.Errorf("%s: %w", EnvDatabaseURL, err))
 	}
-	if pw, err := readSecret(getenv, EnvDatabasePasswordFile); err != nil {
-		errs = append(errs, err)
-	} else {
-		cfg.DatabasePassword = pw
+	for _, s := range []struct {
+		env string
+		to  *Secret
+	}{
+		{EnvDatabasePasswordFile, &cfg.DatabasePassword},
+		{EnvEntraClientSecretFile, &cfg.EntraClientSecret},
+		{EnvTokenKeyFile, &cfg.TokenKey},
+	} {
+		if v, err := readSecret(getenv, s.env); err != nil {
+			errs = append(errs, err)
+		} else {
+			*s.to = v
+		}
+	}
+	if cfg.TokenKey != "" {
+		if _, err := DecodeTokenKey(cfg.TokenKey); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", EnvTokenKeyFile, err))
+		}
 	}
 	switch {
 	case cfg.SecretsDir == "":
@@ -197,6 +245,51 @@ func checkDatabaseURL(raw string) error {
 	return nil
 }
 
+// checkOrigin checks the GUI's origin: a scheme and a host (with a port, if any), nothing more. It
+// must be https, except on this machine (development without Caddy), where browsers accept the secure
+// cookies over http too.
+func checkOrigin(s string) error {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" ||
+		!secureScheme(u) {
+		return errors.New("must be an origin like https://menu.example.com: https, a host, no path")
+	}
+	return nil
+}
+
+// checkIssuer checks the OpenID issuer address: https (or http on this machine, for the fake
+// provider), a host, perhaps a path; no query. The address is compared with the provider's own
+// exactly, so a slash at the end matters.
+func checkIssuer(s string) error {
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || !secureScheme(u) {
+		return errors.New("must be an address like https://login.microsoftonline.com/<tenant ID>/v2.0")
+	}
+	return nil
+}
+
+// secureScheme reports whether u is https, or http to this machine.
+func secureScheme(u *url.URL) bool {
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		h := u.Hostname()
+		return h == "localhost" || net.ParseIP(h).IsLoopback()
+	}
+	return false
+}
+
+// DecodeTokenKey decodes the refresh-token key from its file's text: standard base64 of
+// TokenKeySize bytes. Its errors don't quote the text.
+func DecodeTokenKey(s Secret) ([]byte, error) {
+	key, err := base64.StdEncoding.DecodeString(s.Reveal())
+	if err != nil || len(key) != TokenKeySize {
+		return nil, fmt.Errorf("must hold %d random bytes in standard base64 (44 characters)", TokenKeySize)
+	}
+	return key, nil
+}
+
 // readSecret reads the secret file named by the environment variable env. The file holds the secret
 // alone; one line break at its end (as editors add) is dropped, nothing else. Errors name the variable
 // and the file, never the content.
@@ -239,6 +332,27 @@ func readFile(path string, cfg *Config) error {
 	}
 
 	var errs []error
+	for _, s := range []struct {
+		name  string
+		value *string
+		to    *string
+		check func(string) error
+	}{
+		{"guiOrigin", f.GUIOrigin, &cfg.GUIOrigin, checkOrigin},
+		{"oidc.issuer", f.OIDC.Issuer, &cfg.OIDC.Issuer, checkIssuer},
+		{"oidc.clientId", f.OIDC.ClientID, &cfg.OIDC.ClientID, func(string) error { return nil }},
+	} {
+		switch {
+		case s.value == nil || *s.value == "":
+			errs = append(errs, fmt.Errorf("%s: %s is not set", path, s.name))
+		default:
+			if err := s.check(*s.value); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %s %w", path, s.name, err))
+			}
+			*s.to = *s.value
+		}
+	}
+
 	cfg.Limits = defaultLimits
 	for _, s := range []struct {
 		name  string

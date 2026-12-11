@@ -6,6 +6,9 @@
 #
 # The admin listener is published on 127.0.0.1:8080 only (no Caddy here): curl localhost:8080/health.
 # The TV listener is on 8443, with a test certificate for localhost and "server".
+# Sign-in goes to the fake OpenID provider instead of Entra: open
+# http://localhost:8080/api/sign-in in a browser and pick an account; http://localhost:8081 changes
+# the accounts' roles. (Until the GUI exists, its pages answer 404.)
 
 name: online-tv-menu-dev
 
@@ -52,17 +55,42 @@ services:
       OTM_SECRETS_DIR: /secrets
       OTM_DATABASE_URL: postgres://otm@db:5432/otm?sslmode=disable   # the internal network only
       OTM_DATABASE_PASSWORD_FILE: /run/secrets/db_password
-    secrets: [db_password]
+      OTM_ENTRA_CLIENT_SECRET_FILE: /run/secrets/entra_client_secret
+      OTM_TOKEN_KEY_FILE: /run/secrets/token_key
+    secrets: [db_password, entra_client_secret, token_key]
     volumes:
       - ./dev/secrets:/secrets
     ports:
       - "127.0.0.1:8080:8080"   # admin listener: this machine only
       - "8443:8443"             # TV listener
+      - "127.0.0.1:8081:8081"   # the fake OpenID provider, which shares this container's network
 
-# One file, mounted into both containers (SPEC §14.2).
+  # The fake OpenID provider (IMPLEMENTATION_PLAN T2.1), built from the sources at each start; it is
+  # never part of an image. It shares the server's network, so one issuer address,
+  # http://localhost:8081, reaches it from the browser (through the port above) and from the server.
+  fakeidp:
+    image: golang:1.27.4-trixie@sha256:0265811751813d84b20ece57dc7af6c2f9832595c5e8dc3d138f05aca9f9bf28
+    restart: unless-stopped
+    logging: *logging
+    network_mode: service:server
+    working_dir: /src
+    command: [go, run, ./cmd/fakeidp, -addr, ":8081", -client-secret-file, /run/secrets/entra_client_secret]
+    secrets: [entra_client_secret]
+    volumes:
+      - ./server:/src:ro
+      - gomod:/go/pkg/mod           # modules and builds kept between starts
+      - gobuild:/root/.cache/go-build
+
+# One file per secret, mounted into the containers that need it (SPEC §14.2).
 secrets:
   db_password:
     file: ./dev/db_password
+  entra_client_secret:
+    file: ./dev/entra_client_secret
+  token_key:
+    file: ./dev/token_key
 
 volumes:
   pgdata:
+  gomod:
+  gobuild:

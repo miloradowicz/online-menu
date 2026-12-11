@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json/v2"
 	"io"
 	"log/slog"
@@ -20,17 +21,40 @@ import (
 	"github.com/miloradowicz/online-tv-menu/server/internal/adminapi"
 	"github.com/miloradowicz/online-tv-menu/server/internal/config"
 	"github.com/miloradowicz/online-tv-menu/server/internal/db/dbtest"
+	"github.com/miloradowicz/online-tv-menu/server/internal/fakeidp"
 	"github.com/miloradowicz/online-tv-menu/server/internal/pki"
 	"github.com/miloradowicz/online-tv-menu/server/internal/pki/pkitest"
 )
 
 const version = "2026.12.9-1"
 
-// secrets returns a new secrets folder with a configuration file and a TV listener chain.
-func secrets(t *testing.T) string {
+// The sign-in's settings in the tests (SPEC §3.7). The GUI's origin only names the callback: the
+// tests send the callback to the admin listener themselves.
+const (
+	testGUIOrigin = "http://localhost:8080"
+	noIssuer      = "http://127.0.0.1:1" // nothing listens there; servers that don't sign in start anyway
+)
+
+// testTokenKey is the refresh-token key in the tests: bytes 0 to 31.
+var testTokenKey = func() []byte {
+	k := make([]byte, config.TokenKeySize)
+	for i := range k {
+		k[i] = byte(i)
+	}
+	return k
+}()
+
+// secrets returns a new secrets folder with a configuration file and a TV listener chain; its
+// OpenID provider is nowhere.
+func secrets(t *testing.T) string { return secretsFor(t, noIssuer) }
+
+// secretsFor returns a new secrets folder whose configuration file names the OpenID provider at
+// issuer, and a TV listener chain.
+func secretsFor(t *testing.T, issuer string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte(`{}`), 0o600); err != nil {
+	file := `{"guiOrigin": "` + testGUIOrigin + `", "oidc": {"issuer": "` + issuer + `", "clientId": "` + fakeidp.TestClientID + `"}}`
+	if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte(file), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	c := pkitest.NewChain(t, pkitest.Options{})
@@ -38,31 +62,37 @@ func secrets(t *testing.T) string {
 	return dir
 }
 
-// passwordFile returns the path of a new secret file holding pw.
-func passwordFile(t *testing.T, pw string) string {
+// secretFile returns the path of a new secret file named name holding value.
+func secretFile(t *testing.T, name, value string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "db_password")
-	if err := os.WriteFile(path, []byte(pw+"\n"), 0o600); err != nil {
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte(value+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return path
 }
+
+// passwordFile returns the path of a new secret file holding pw.
+func passwordFile(t *testing.T, pw string) string { return secretFile(t, "db_password", pw) }
 
 // testEnv returns a getenv for a server with a new database, a new secrets folder, and listeners on
 // free ports of 127.0.0.1.
 func testEnv(t *testing.T) func(string) string {
 	t.Helper()
 	url, pw := dbtest.New(t)
-	return envFor(secrets(t), url, passwordFile(t, pw))
+	return envFor(t, secrets(t), url, passwordFile(t, pw))
 }
 
 // envFor returns a getenv for a server with the secrets folder dir, the database at url and its
-// password in pwFile.
-func envFor(dir, url, pwFile string) func(string) string {
+// password in pwFile, the fake provider's test client secret and the test token key.
+func envFor(t *testing.T, dir, url, pwFile string) func(string) string {
+	t.Helper()
 	vars := map[string]string{
 		config.EnvVersion: version, config.EnvSecretsDir: dir,
 		config.EnvDatabaseURL: url, config.EnvDatabasePasswordFile: pwFile,
-		config.EnvAdminAddr: "127.0.0.1:0", config.EnvTVAddr: "127.0.0.1:0",
+		config.EnvEntraClientSecretFile: secretFile(t, "entra_client_secret", fakeidp.TestClientSecret),
+		config.EnvTokenKeyFile:          secretFile(t, "token_key", base64.StdEncoding.EncodeToString(testTokenKey)),
+		config.EnvAdminAddr:             "127.0.0.1:0", config.EnvTVAddr: "127.0.0.1:0",
 	}
 	return func(name string) string { return vars[name] }
 }
@@ -71,7 +101,14 @@ func envFor(dir, url, pwFile string) func(string) string {
 // configuration, with the listeners' real addresses, and the server.
 func startServer(t *testing.T) (config.Config, *server) {
 	t.Helper()
-	cfg, err := config.Load(testEnv(t))
+	return startServerWith(t, testEnv(t))
+}
+
+// startServerWith starts a server with the configuration getenv gives and serves it until the test
+// ends.
+func startServerWith(t *testing.T, getenv func(string) string) (config.Config, *server) {
+	t.Helper()
+	cfg, err := config.Load(getenv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +247,7 @@ func TestHealthcheck(t *testing.T) {
 
 func TestHealthcheckFails(t *testing.T) {
 	t.Run("no server", func(t *testing.T) {
-		cfg, err := config.Load(envFor(secrets(t), "postgres://otm@127.0.0.1:1/otm", passwordFile(t, "x")))
+		cfg, err := config.Load(envFor(t, secrets(t), "postgres://otm@127.0.0.1:1/otm", passwordFile(t, "x")))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -291,26 +328,32 @@ func TestRun(t *testing.T) {
 		t.Fatal("run didn't return after the server was stopped")
 	}
 
+	// A new database: the migrations are applied first.
 	lines := logLines(t, &out)
-	if len(lines) != 2 {
-		t.Fatalf("got %d log lines, want 2 (started, stopped): %v", len(lines), lines)
+	if len(lines) != 3 {
+		t.Fatalf("got %d log lines, want 3 (migrated, started, stopped): %v", len(lines), lines)
+	}
+	if lines[0]["msg"] != "database migrated" || lines[0]["level"] != "INFO" || lines[0]["applied"] == nil {
+		t.Errorf("log line 0 = %v, want INFO database migrated with the migrations applied", lines[0])
 	}
 	for i, msg := range []string{"server started", "server stopped"} {
-		if lines[i]["msg"] != msg || lines[i]["level"] != "INFO" || lines[i]["version"] != version {
-			t.Errorf("log line %d = %v, want INFO %q with version %q", i, lines[i], msg, version)
+		if line := lines[i+1]; line["msg"] != msg || line["level"] != "INFO" || line["version"] != version {
+			t.Errorf("log line %d = %v, want INFO %q with version %q", i+1, line, msg, version)
 		}
 	}
-	if lines[0]["admin"] == nil || lines[0]["tv"] == nil {
-		t.Errorf("the start line %v doesn't give both listeners' addresses", lines[0])
+	if lines[1]["admin"] == nil || lines[1]["tv"] == nil {
+		t.Errorf("the start line %v doesn't give both listeners' addresses", lines[1])
 	}
 }
 
 // TestRunRefuses checks that a server that can't start logs why and returns an error.
 func TestRunRefuses(t *testing.T) {
 	url, pw := dbtest.New(t)
-	noChain := t.TempDir()
-	if err := os.WriteFile(filepath.Join(noChain, config.FileName), []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
+	noChain := secrets(t)
+	for _, f := range []string{pki.ListenerCertFile, pki.ListenerKeyFile} {
+		if err := os.Remove(filepath.Join(noChain, f)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	const wrongPassword = "wrong-Pa55word"
 	tests := []struct {
@@ -319,9 +362,9 @@ func TestRunRefuses(t *testing.T) {
 		wants  []string
 	}{
 		{"an empty environment", func(string) string { return "" }, []string{config.EnvVersion, config.EnvSecretsDir}},
-		{"no certificate", envFor(noChain, url, passwordFile(t, pw)), []string{pki.ListenerCertFile}},
-		{"no database there", envFor(secrets(t), "postgres://otm@127.0.0.1:1/otm", passwordFile(t, pw)), []string{"database"}},
-		{"a wrong database password", envFor(secrets(t), url, passwordFile(t, wrongPassword)), []string{"database"}},
+		{"no certificate", envFor(t, noChain, url, passwordFile(t, pw)), []string{pki.ListenerCertFile}},
+		{"no database there", envFor(t, secrets(t), "postgres://otm@127.0.0.1:1/otm", passwordFile(t, pw)), []string{"database"}},
+		{"a wrong database password", envFor(t, secrets(t), url, passwordFile(t, wrongPassword)), []string{"database"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

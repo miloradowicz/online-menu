@@ -14,7 +14,8 @@ info:
     hyphens (`/api/image-slots`); one entity is `/{collection}/{id}`. Creation is `POST` to the
     collection, edits are `PATCH`, deletion is `DELETE`. An action with its own rules and history entry
     (SPEC §6.7) is a `POST` to a path named after it (`/api/stores/{id}/archive`), never a field changed
-    by `PATCH`. Each endpoint gives its role (`manager` or `admin`, SPEC §4.2) in `x-role`.
+    by `PATCH`. Each endpoint gives its role (`manager` or `admin`, SPEC §4.2) in `x-role`; `none`
+    marks the session and sign-in routes, which need no role.
 
     **JSON.** Names in camelCase. Ids are lowercase UUID strings. Times are UTC in RFC 3339 with `Z`;
     dates without a time are `YYYY-MM-DD`. Enumerated values are lowerCamel codes, never display text.
@@ -53,11 +54,18 @@ info:
 
     **CSRF** (SPEC §4.4). Every `POST`, `PUT`, `PATCH` and `DELETE` carries the session's token in the
     header `X-CSRF-Token`, which `GET /api/session` gives; missing or wrong: 403 `csrf.invalid`. A `GET`
-    never changes anything.
+    never changes anything, except the two sign-in routes: they are page navigations, not API calls,
+    answer redirects, never JSON, and record a sign-in attempt, then a session (SPEC §4.3).
 
 tags:
   - name: operations
     description: For the host (Docker's health check, the deploy), not for the GUI.
+  - name: session
+    description: |
+      Sign-in and sign-out (SPEC §4.3). Two cookies, both Secure, HttpOnly, SameSite=Lax, Path=/:
+      `__Host-otm-sign-in` binds a sign-in attempt to the browser that started it (10 minutes, used
+      once); `__Host-otm-session` names the session (7 days, fixed). The server keeps only their
+      SHA-256.
 
 paths:
   /health:
@@ -81,7 +89,63 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Health" }
 
+  /api/sign-in:
+    get:
+      operationId: signIn
+      tags: [session]
+      x-role: none
+      summary: A navigation, not an API call. Starts a sign-in with Microsoft.
+      description: |
+        Records a sign-in attempt (random state, nonce and PKCE verifier), sets `__Host-otm-sign-in`
+        and sends the browser to Microsoft's account picker. `returnTo` is the page to land on after
+        the sign-in; anything but a path on this site (one `/`, then neither `/` nor `\`) lands on
+        the Dashboard.
+      parameters:
+        - { name: returnTo, in: query, schema: { type: string, maxLength: 2000 } }
+      responses:
+        "302": { description: To Microsoft's sign-in page. }
+        "303": { description: "To /login?signInError=signIn.unavailable: Microsoft or the database didn't answer." }
+
+  /api/sign-in/callback:
+    get:
+      operationId: signInCallback
+      tags: [session]
+      x-role: none
+      summary: A navigation from Microsoft. Finishes the sign-in.
+      description: |
+        The redirect address registered in Entra. Checks `__Host-otm-sign-in` and the state, deletes
+        the attempt, exchanges the code, checks the ID token, creates the session, sets
+        `__Host-otm-session` and clears the attempt's cookie. A session cookie the browser still
+        held is ended. Failures land on the login page with a `SignInError`; the details go to the
+        server's log only.
+      parameters:
+        # Microsoft's parameters; unknown ones are ignored here, unlike in JSON bodies.
+        - { name: code, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+        - { name: error_description, in: query, schema: { type: string }, description: For the log. }
+      responses:
+        "303": { description: "To the return page, or to /login?signInError=<SignInError>." }
+
+  /api/session:
+    delete:
+      operationId: signOut
+      tags: [session]
+      x-role: none
+      summary: Signs out of this app (not of Microsoft) and clears the cookie.
+      responses:
+        "204": { description: Signed out. }
+        "401": { $ref: "#/components/responses/Error" } # session.none
+        "503": { $ref: "#/components/responses/Error" } # unavailable
+
 components:
+  responses:
+    Error:
+      description: An error answer; its status and code say what (see the conventions).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
   schemas:
     Health:
       type: object
@@ -133,11 +197,30 @@ components:
           description: >-
             400. A name the definition doesn't have, a repeated name, or one wrongly cased.
             params: `field`, the name's path, dotted (`fields.0.colour`).
+        - title: SessionNone
+          const: session.none
+          description: >-
+            401. No session cookie, an unknown one, or the session expired or ended. The cookie is
+            cleared. No params.
         - title: Internal
           const: internal
           description: >-
             500. A fault in the server; nothing about it is sent. params: `requestId`, also in the
             server's log line about the fault.
+        - title: Unavailable
+          const: unavailable
+          description: 503. The database didn't answer; trying again later may work. No params.
+
+    SignInError:
+      type: string
+      description: |
+        Why a sign-in failed, in the login page's address (`/login?signInError=`), not in an `Error`
+        body. Listed here so the GUI has a constant for each.
+      oneOf:
+        - { title: Cancelled, const: signIn.cancelled, description: The user declined at Microsoft. }
+        - { title: Expired, const: signIn.expired, description: "Over 10 minutes, another tab, or a replayed callback." }
+        - { title: Failed, const: signIn.failed, description: "Microsoft answered an error, or the token failed a check." }
+        - { title: Unavailable, const: signIn.unavailable, description: "Microsoft or the database didn't answer." }
 
     FieldError:
       type: object
@@ -150,8 +233,8 @@ components:
         code:
           type: string
           description: >-
-            Becomes an enum like `ErrorCode` with the first field codes (M2): an enum needs at least
-            one value.
+            Becomes an enum like `ErrorCode` with the first field codes (the name rules, M3): an
+            enum needs at least one value.
         params:
           type: object
           additionalProperties: true

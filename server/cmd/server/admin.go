@@ -9,11 +9,13 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/oapi-codegen/runtime"
 
 	"github.com/miloradowicz/online-tv-menu/server/internal/adminapi"
+	"github.com/miloradowicz/online-tv-menu/server/internal/auth"
 )
 
 // The admin API's JSON is read strictly (api/admin.yaml, conventions): an unknown, repeated or wrongly
@@ -34,9 +36,12 @@ func (strictJSON) UnmarshalRead(r io.Reader, v any) error { return json.Unmarsha
 
 // adminHandlers implements the admin API's generated interface.
 type adminHandlers struct {
-	log     *slog.Logger
-	pool    *pgxpool.Pool
-	version string
+	log      *slog.Logger
+	pool     *pgxpool.Pool
+	version  string
+	provider *auth.Provider   // Entra, or the fake provider in development
+	sealer   *auth.Sealer     // encrypts refresh tokens
+	now      func() time.Time // the clock; tests move it
 }
 
 var _ adminapi.StrictServerInterface = (*adminHandlers)(nil)
@@ -44,7 +49,7 @@ var _ adminapi.StrictServerInterface = (*adminHandlers)(nil)
 // adminHandler returns the admin API's routes on mux, with error answers that are codes, never text
 // (SPEC §11.13).
 func adminHandler(h *adminHandlers, mux *http.ServeMux) http.Handler {
-	strictHandler := adminapi.NewStrictHandlerWithOptions(h, nil, adminapi.StrictHTTPServerOptions{
+	strictHandler := adminapi.NewStrictHandlerWithOptions(h, []adminapi.StrictMiddlewareFunc{withCookies}, adminapi.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc:  badRequest,
 		ResponseErrorHandlerFunc: h.internalError,
 	})

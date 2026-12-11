@@ -1,0 +1,19 @@
+# sqlc (SPEC §14.2): the queries in queries/*.sql are checked against the migrations and turned into
+# typed Go functions in package queries. Run `go generate ./...` in server/; CI fails when the
+# committed code differs.
+version: "2"
+sql:
+  - engine: postgresql
+    schema: migrations      # goose files: sqlc reads the Up sections
+    queries: queries
+    gen:
+      go:
+        package: queries
+        out: queries
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true   # a NULL is a nil pointer, as an optional JSON field is left out
+        overrides:
+          - db_type: uuid
+            go_type: github.com/google/uuid.UUID
+          - db_type: timestamptz
+            go_type: time.Time

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/miloradowicz/online-tv-menu/server/internal/auth"
 	"github.com/miloradowicz/online-tv-menu/server/internal/config"
 	"github.com/miloradowicz/online-tv-menu/server/internal/db"
 	"github.com/miloradowicz/online-tv-menu/server/internal/pki"
@@ -27,6 +28,10 @@ const healthPath = "/health"
 
 // databaseCheckTimeout bounds the health endpoint's database check.
 const databaseCheckTimeout = 2 * time.Second
+
+// providerTimeout bounds each request to the OpenID provider: a sign-in that waits longer counts it
+// as unreachable.
+const providerTimeout = 10 * time.Second
 
 // server is the running server: its database pool and its two listeners (SPEC §3.5). Admin routes
 // don't exist on the TV listener and TV routes don't exist on the admin listener: each has a mux of
@@ -63,8 +68,23 @@ func start(ctx context.Context, cfg config.Config, log *slog.Logger) (_ *server,
 		log.Info("database migrated", "applied", applied)
 	}
 
+	key, err := config.DecodeTokenKey(cfg.TokenKey)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", config.EnvTokenKeyFile, err)
+	}
+	sealer, err := auth.NewSealer(key)
+	if err != nil {
+		return nil, err
+	}
+	provider := auth.NewProvider(auth.ProviderConfig{
+		Issuer: cfg.OIDC.Issuer, ClientID: cfg.OIDC.ClientID, ClientSecret: cfg.EntraClientSecret.Reveal(),
+		RedirectURL: cfg.GUIOrigin + callbackPath,
+	}, &http.Client{Timeout: providerTimeout}, time.Now)
+
 	errorLog := slog.NewLogLogger(log.Handler(), slog.LevelWarn)
-	admin := adminHandler(&adminHandlers{log: log, pool: s.pool, version: cfg.Version}, http.NewServeMux())
+	admin := adminHandler(&adminHandlers{
+		log: log, pool: s.pool, version: cfg.Version, provider: provider, sealer: sealer, now: time.Now,
+	}, http.NewServeMux())
 	tvMux := http.NewServeMux() // the TV endpoints come with M6 and M7
 	s.admin = &http.Server{Handler: admin, ReadHeaderTimeout: 10 * time.Second, ErrorLog: errorLog}
 	s.tv = &http.Server{
