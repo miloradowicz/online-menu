@@ -25,3 +25,25 @@ SELECT id, user_id, user_name, role, csrf_token, expires_at FROM sessions WHERE 
 -- Ends the session the cookie names, expired or not, and says which it was.
 DELETE FROM sessions WHERE token_hash = $1
 RETURNING id, expires_at;
+
+-- The refresh job (SPEC §4.3).
+
+-- name: DeleteExpiredSessions :exec
+DELETE FROM sessions WHERE expires_at <= sqlc.arg(now);
+
+-- name: DueSessions :many
+-- The sessions whose refresh is due, the longest waiting first.
+SELECT id, user_id, refresh_token FROM sessions
+WHERE refresh_due_at <= sqlc.arg(now) AND expires_at > sqlc.arg(now)
+ORDER BY refresh_due_at;
+
+-- name: SetRefreshed :exec
+-- A successful refresh: the role and name as the new ID token gives them, the rotated token.
+UPDATE sessions SET role = $2, user_name = $3, refresh_token = $4, role_checked_at = $5, refresh_due_at = $6
+WHERE id = $1;
+
+-- name: PostponeRefresh :exec
+UPDATE sessions SET refresh_due_at = $2 WHERE id = $1;
+
+-- name: EndSession :exec
+DELETE FROM sessions WHERE id = $1;

@@ -106,22 +106,65 @@ func (p *Provider) Exchange(ctx context.Context, code, verifier, nonce string) (
 	if err != nil {
 		return Identity{}, classify("code exchange", err)
 	}
-	raw, _ := tok.Extra("id_token").(string)
-	if raw == "" {
-		return Identity{}, errors.New("the token answer has no ID token")
-	}
 	if tok.RefreshToken == "" {
 		return Identity{}, errors.New("the token answer has no refresh token")
 	}
-	// The provider's key set, fetched with p.client and kept between sign-ins.
-	check := op.Verifier(&oidc.Config{ClientID: p.cfg.ClientID, Now: p.now})
-	idToken, err := check.Verify(ctx, raw)
+	idToken, err := p.verify(ctx, op, tok)
 	if err != nil {
-		return Identity{}, fmt.Errorf("ID token: %w", err)
+		return Identity{}, err
 	}
 	if idToken.Nonce != nonce {
 		return Identity{}, errors.New("ID token: the nonce isn't this sign-in's")
 	}
+	return identity(idToken, tok.RefreshToken)
+}
+
+// Refresh redeems a session's refresh token for a new ID token (SPEC §4.3), which says the user's
+// roles and name now, and checks it as Exchange does; the user must be the session's. The answer's
+// refresh token replaces the old one (Entra rotates them); without one, the old one is kept. An error
+// wraps ErrUnavailable when the provider couldn't be reached; any other error is a refusal, which
+// ends the session.
+func (p *Provider) Refresh(ctx context.Context, refreshToken string, user uuid.UUID) (Identity, error) {
+	op, oc, err := p.discover(ctx)
+	if err != nil {
+		return Identity{}, err
+	}
+	// A token without an access token is expired, so the token source redeems the refresh token.
+	tok, err := oc.TokenSource(context.WithValue(ctx, oauth2.HTTPClient, p.client), &oauth2.Token{RefreshToken: refreshToken}).Token()
+	if err != nil {
+		return Identity{}, classify("refresh", err)
+	}
+	idToken, err := p.verify(ctx, op, tok)
+	if err != nil {
+		return Identity{}, err
+	}
+	if tok.RefreshToken == "" {
+		tok.RefreshToken = refreshToken
+	}
+	id, err := identity(idToken, tok.RefreshToken)
+	if err == nil && id.UserID != user {
+		err = errors.New("ID token: another user than the session's")
+	}
+	return id, err
+}
+
+// verify checks the ID token of a token answer: its signature, issuer, audience and expiry.
+func (p *Provider) verify(ctx context.Context, op *oidc.Provider, tok *oauth2.Token) (*oidc.IDToken, error) {
+	raw, _ := tok.Extra("id_token").(string)
+	if raw == "" {
+		return nil, errors.New("the token answer has no ID token")
+	}
+	// The provider's key set, fetched with p.client and kept between calls.
+	check := op.Verifier(&oidc.Config{ClientID: p.cfg.ClientID, Now: p.now})
+	idToken, err := check.Verify(oidc.ClientContext(ctx, p.client), raw)
+	if err != nil {
+		return nil, fmt.Errorf("ID token: %w", err)
+	}
+	return idToken, nil
+}
+
+// identity reads the user from a checked ID token.
+func identity(idToken *oidc.IDToken, refreshToken string) (Identity, error) {
 	var c claims
 	if err := idToken.Claims(&c); err != nil {
 		return Identity{}, fmt.Errorf("ID token claims: %w", err)
@@ -130,7 +173,7 @@ func (p *Provider) Exchange(ctx context.Context, code, verifier, nonce string) (
 	if err != nil {
 		return Identity{}, errors.New("ID token: the oid claim isn't a UUID")
 	}
-	return Identity{UserID: oid, Name: c.Name, Roles: c.Roles, RefreshToken: tok.RefreshToken}, nil
+	return Identity{UserID: oid, Name: c.Name, Roles: c.Roles, RefreshToken: refreshToken}, nil
 }
 
 // classify wraps ErrUnavailable around an error of the token endpoint that means it couldn't be

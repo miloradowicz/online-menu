@@ -8,7 +8,9 @@
 # The TV listener is on 8443, with a test certificate for localhost and "server".
 # Sign-in goes to the fake OpenID provider instead of Entra: open
 # http://localhost:8080/api/sign-in in a browser and pick an account; http://localhost:8081 changes
-# the accounts' roles. (Until the GUI exists, its pages answer 404.)
+# the accounts' roles. (Until the GUI exists, its pages answer 404.) After a rebuild, run
+# `docker compose up -d` for the whole setup, not for the server alone: the fake provider lives in the
+# server container's network and must be recreated with it.
 
 name: online-tv-menu-dev
 

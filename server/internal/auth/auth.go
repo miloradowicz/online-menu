@@ -22,7 +22,8 @@ const (
 const (
 	SessionLifetime = 7 * 24 * time.Hour // fixed: no inactivity sign-out, no extension
 	AttemptLifetime = 10 * time.Minute
-	RefreshInterval = time.Hour // the next refresh after a successful one
+	RefreshInterval = time.Hour       // the next refresh after a successful one
+	RefreshRetry    = 5 * time.Minute // the next one after Microsoft couldn't be reached
 )
 
 // NewToken returns a new random 256-bit token, as text fit for a cookie, and its SHA-256, which is

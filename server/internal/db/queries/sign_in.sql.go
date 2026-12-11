@@ -76,6 +76,17 @@ func (q *Queries) CreateSignInAttempt(ctx context.Context, arg CreateSignInAttem
 	return err
 }
 
+const deleteExpiredSessions = `-- name: DeleteExpiredSessions :exec
+
+DELETE FROM sessions WHERE expires_at <= $1
+`
+
+// The refresh job (SPEC §4.3).
+func (q *Queries) DeleteExpiredSessions(ctx context.Context, now time.Time) error {
+	_, err := q.db.Exec(ctx, deleteExpiredSessions, now)
+	return err
+}
+
 const deleteExpiredSignInAttempts = `-- name: DeleteExpiredSignInAttempts :exec
 DELETE FROM sign_in_attempts WHERE expires_at <= $1
 `
@@ -101,6 +112,48 @@ func (q *Queries) DeleteSession(ctx context.Context, tokenHash []byte) (DeleteSe
 	var i DeleteSessionRow
 	err := row.Scan(&i.ID, &i.ExpiresAt)
 	return i, err
+}
+
+const dueSessions = `-- name: DueSessions :many
+SELECT id, user_id, refresh_token FROM sessions
+WHERE refresh_due_at <= $1 AND expires_at > $1
+ORDER BY refresh_due_at
+`
+
+type DueSessionsRow struct {
+	ID           uuid.UUID
+	UserID       uuid.UUID
+	RefreshToken []byte
+}
+
+// The sessions whose refresh is due, the longest waiting first.
+func (q *Queries) DueSessions(ctx context.Context, now time.Time) ([]DueSessionsRow, error) {
+	rows, err := q.db.Query(ctx, dueSessions, now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DueSessionsRow
+	for rows.Next() {
+		var i DueSessionsRow
+		if err := rows.Scan(&i.ID, &i.UserID, &i.RefreshToken); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const endSession = `-- name: EndSession :exec
+DELETE FROM sessions WHERE id = $1
+`
+
+func (q *Queries) EndSession(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, endSession, id)
+	return err
 }
 
 const getSession = `-- name: GetSession :one
@@ -129,6 +182,47 @@ func (q *Queries) GetSession(ctx context.Context, tokenHash []byte) (GetSessionR
 		&i.ExpiresAt,
 	)
 	return i, err
+}
+
+const postponeRefresh = `-- name: PostponeRefresh :exec
+UPDATE sessions SET refresh_due_at = $2 WHERE id = $1
+`
+
+type PostponeRefreshParams struct {
+	ID           uuid.UUID
+	RefreshDueAt time.Time
+}
+
+func (q *Queries) PostponeRefresh(ctx context.Context, arg PostponeRefreshParams) error {
+	_, err := q.db.Exec(ctx, postponeRefresh, arg.ID, arg.RefreshDueAt)
+	return err
+}
+
+const setRefreshed = `-- name: SetRefreshed :exec
+UPDATE sessions SET role = $2, user_name = $3, refresh_token = $4, role_checked_at = $5, refresh_due_at = $6
+WHERE id = $1
+`
+
+type SetRefreshedParams struct {
+	ID            uuid.UUID
+	Role          *string
+	UserName      string
+	RefreshToken  []byte
+	RoleCheckedAt time.Time
+	RefreshDueAt  time.Time
+}
+
+// A successful refresh: the role and name as the new ID token gives them, the rotated token.
+func (q *Queries) SetRefreshed(ctx context.Context, arg SetRefreshedParams) error {
+	_, err := q.db.Exec(ctx, setRefreshed,
+		arg.ID,
+		arg.Role,
+		arg.UserName,
+		arg.RefreshToken,
+		arg.RoleCheckedAt,
+		arg.RefreshDueAt,
+	)
+	return err
 }
 
 const takeSignInAttempt = `-- name: TakeSignInAttempt :one

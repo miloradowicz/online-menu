@@ -41,6 +41,7 @@ type server struct {
 	pool          *pgxpool.Pool
 	admin, tv     *http.Server
 	adminLn, tvLn net.Listener
+	refresher     *refresher // the sessions' background refresh, run while serving
 }
 
 // start connects to the database, applies the migrations it doesn't have yet, and opens both
@@ -80,6 +81,7 @@ func start(ctx context.Context, cfg config.Config, log *slog.Logger) (_ *server,
 		Issuer: cfg.OIDC.Issuer, ClientID: cfg.OIDC.ClientID, ClientSecret: cfg.EntraClientSecret.Reveal(),
 		RedirectURL: cfg.GUIOrigin + callbackPath,
 	}, &http.Client{Timeout: providerTimeout}, time.Now)
+	s.refresher = &refresher{log: log, pool: s.pool, provider: provider, sealer: sealer, now: time.Now}
 
 	errorLog := slog.NewLogLogger(log.Handler(), slog.LevelWarn)
 	admin := adminHandler(&adminHandlers{
@@ -113,12 +115,18 @@ func (s *server) close() {
 	}
 }
 
-// serve serves both listeners until ctx is cancelled, then shuts them down gracefully and closes the
-// database pool. A listener failing stops the other one too.
+// serve serves both listeners and runs the refresh job until ctx is cancelled, then shuts them down
+// gracefully and closes the database pool. A listener failing stops everything.
 func (s *server) serve(ctx context.Context) error {
 	errs := make(chan error, 2)
 	go func() { errs <- s.admin.Serve(s.adminLn) }()
 	go func() { errs <- s.tv.ServeTLS(s.tvLn, "", "") }()
+	jobCtx, stopJob := context.WithCancel(ctx)
+	jobDone := make(chan struct{})
+	go func() {
+		defer close(jobDone)
+		s.refresher.run(jobCtx)
+	}()
 
 	var failed error
 	select {
@@ -132,6 +140,8 @@ func (s *server) serve(ctx context.Context) error {
 	// Serve returns only when a listener fails, or with http.ErrServerClosed after Shutdown, which isn't
 	// read: failed is the only Serve error that counts.
 	err := errors.Join(failed, s.admin.Shutdown(shutdownCtx), s.tv.Shutdown(shutdownCtx))
+	stopJob()
+	<-jobDone // a refresh under way stops at its next database call or provider request
 	s.pool.Close()
 	return err
 }

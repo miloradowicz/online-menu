@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/oauth2"
 
 	"github.com/miloradowicz/online-tv-menu/server/internal/fakeidp"
@@ -136,6 +137,93 @@ func TestExchangeRefused(t *testing.T) {
 		code := authorize(t, p, "s", "n", verifier)
 		if _, err := p.Exchange(t.Context(), code, verifier, "n"); err == nil || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "expired") {
 			t.Errorf("Exchange = %v, want an expired token", err)
+		}
+	})
+}
+
+// signIn signs the provider's user in and returns the refresh token.
+func signIn(t *testing.T, p *Provider) string {
+	t.Helper()
+	verifier := oauth2.GenerateVerifier()
+	id, err := p.Exchange(t.Context(), authorize(t, p, "s", "n", verifier), verifier, "n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id.RefreshToken
+}
+
+// TestRefresh checks the hourly refresh (SPEC §4.3): the roles and name as they are now, and a
+// rotated refresh token.
+func TestRefresh(t *testing.T) {
+	idp, p := newProvider(t)
+	user := uuid.MustParse(userID)
+	first := signIn(t, p)
+
+	idp.SetRoles(userID, fakeidp.RoleMenuManager)
+	id, err := p.Refresh(t.Context(), first, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id.UserID != user || id.Name != "Test User" || !slices.Equal(id.Roles, []string{"MenuManager"}) {
+		t.Errorf("Refresh = %+v, want the user with the role changed", id)
+	}
+	if id.RefreshToken == "" || id.RefreshToken == first {
+		t.Error("Refresh didn't hand back the rotated refresh token")
+	}
+
+	idp.SetRoles(userID)
+	if id, err = p.Refresh(t.Context(), id.RefreshToken, user); err != nil || len(id.Roles) != 0 {
+		t.Errorf("Refresh after both groups were left = %+v, %v; want no roles", id, err)
+	}
+}
+
+func TestRefreshRefused(t *testing.T) {
+	user := uuid.MustParse(userID)
+	t.Run("a disabled account", func(t *testing.T) {
+		idp, p := newProvider(t)
+		token := signIn(t, p)
+		idp.SetDisabled(userID, true)
+		if _, err := p.Refresh(t.Context(), token, user); err == nil || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "AADSTS50057") {
+			t.Errorf("Refresh = %v, want invalid_grant AADSTS50057, not unavailable", err)
+		}
+	})
+	t.Run("an unknown token", func(t *testing.T) {
+		_, p := newProvider(t)
+		if _, err := p.Refresh(t.Context(), "no-such-token", user); err == nil || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "invalid_grant") {
+			t.Errorf("Refresh = %v, want invalid_grant", err)
+		}
+	})
+	t.Run("another user", func(t *testing.T) {
+		_, p := newProvider(t)
+		token := signIn(t, p)
+		if _, err := p.Refresh(t.Context(), token, uuid.New()); err == nil || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "another user") {
+			t.Errorf("Refresh = %v, want a refusal for another user", err)
+		}
+	})
+	t.Run("an expired ID token", func(t *testing.T) {
+		_, p := newProvider(t)
+		token := signIn(t, p)
+		later := NewProvider(p.cfg, http.DefaultClient, func() time.Time { return time.Now().Add(2 * time.Hour) })
+		if _, err := later.Refresh(t.Context(), token, user); err == nil || errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "expired") {
+			t.Errorf("Refresh = %v, want an expired token", err)
+		}
+	})
+	t.Run("an outage", func(t *testing.T) {
+		idp, p := newProvider(t)
+		token := signIn(t, p)
+		idp.SetOutage(true)
+		if _, err := p.Refresh(t.Context(), token, user); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("Refresh during an outage = %v, want ErrUnavailable", err)
+		}
+		idp.SetOutage(false)
+		if _, err := p.Refresh(t.Context(), token, user); err != nil {
+			t.Errorf("Refresh after the outage = %v; the token must still work", err)
+		}
+	})
+	t.Run("no discovery", func(t *testing.T) {
+		gone := NewProvider(ProviderConfig{Issuer: "http://127.0.0.1:1", ClientID: "c", RedirectURL: redirect}, http.DefaultClient, time.Now)
+		if _, err := gone.Refresh(t.Context(), "t", user); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("Refresh with nothing listening = %v, want ErrUnavailable", err)
 		}
 	})
 }
