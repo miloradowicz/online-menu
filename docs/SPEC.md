@@ -582,11 +582,15 @@ Two kinds with the same fields: **menu update plans** (managers and admins) and 
 
 ### 5.12 Session
 Session id (a UUID, for logs), the SHA-256 of its cookie (the cookie itself is never stored), Entra
-object ID and display name, current role (none, for the Not authorized page), expiry (7 days, fixed),
+object ID of its user, current role (none, for the Not authorized page), expiry (7 days, fixed),
 encrypted refresh token, CSRF token, time of the last role check, time of the next refresh (§4.3;
 agreed 2026-12-11). A user may have several sessions, one per browser. Short-lived **sign-in
-attempts** (§4.3) are kept beside them. There is no users table: Entra owns the users (a table of users
-seen at sign-in may come with the history log, §16).
+attempts** (§4.3) are kept beside them.
+
+**Users** (agreed 2026-12-12): Entra owns the users; the server keeps a table of the users it has
+seen: object ID, display name as the last sign-in or refresh gave it, and when. Both write it, with
+the session, in one transaction. Sessions refer to it; it is never deleted. It lets history show a
+user's current name beside the recorded one (§8.5).
 
 ### 5.13 History entry
 See §8.3.
@@ -1111,8 +1115,15 @@ are due to go live.
 | image_size | image entries only: 1080p / 768p / 720p (plus the orientation for placeholders) |
 | thumbnail | image entries only: reference to the stored thumbnail (§7.6) |
 
-(impl.) An optional structured `details` field for action-specific data may replace some of these
-columns; the field list above stands until that is decided.
+Stored (agreed 2026-12-12): everything the History page filters on is a column of its own (time,
+action, the entity's type, id and name, franchise, store, user). Action-specific data is in a
+structured **`details`** field instead of columns of its own: the image size and orientation, the
+thumbnail, a plan's name and the time a change is due, a request code, the settings given at
+registration. `old_value` / `new_value` are a text (names, descriptions), a reference `{id, name}`
+(a parent, a slot, a plan), or absent for none. The System is an entry without a user; the GUI shows
+"System" in the chosen language. The entity's name is its name after the action (for `deleted`, the
+last one); a folded copy of it serves name search, which finds old names through the entries that
+recorded them (`created`, `renamed`).
 
 ### 8.4 Cascades
 - Cascaded effects are logged **one entry per affected entity**, linked to the triggering entry through
@@ -1131,8 +1142,9 @@ columns; the field list above stands until that is decided.
     e.g. "Store 'Downtown #12' (now 'Uptown #12')";
   - **deleted entity** → the snapshot name, marked *deleted*, without a link.
 - This applies to **every reference** in an entry: subject, franchise, store, user, old/new values.
-- (impl.) How ids are resolved (a LEFT JOIN per `entity_type`, or a second lookup query) and how current
-  user names are known.
+- Resolved (agreed 2026-12-12) by a second lookup: for a page of entries, the ids of each kind are
+  looked up in one query per kind; an id not found is deleted, a different name was renamed since.
+  Current user names come from the users table (§5.12); a user is never shown as deleted.
 
 ### 8.6 Viewing
 - A **History tab** on every entity's detail page. Franchise and store pages have an
@@ -2791,6 +2803,7 @@ Earlier decisions or proposals that were replaced. Only the "Final" column is va
 | Reinstall right after registration | The TV reinstalls the version it runs, served by the APK download (which serves the released version) | Only if the server has the TV's own version, which it then serves; otherwise skipped (2026-12-09) |
 | Choosing the app as home app | O16 open: (a) a setup step only, or (b) the app asking whenever its screen is shown; then, earlier on 2026-12-08: never asked by itself | The home app selection opens by itself once, right after registration, when launcher mode is on; otherwise only through the staff screen's Set as home app (2026-12-08) |
 | Order of the setup screens after registration | The installation (update or reinstall) first, then, after its restart, the home app selection (2026-12-08); that needed a stored marker to survive the restart | The home app selection first, then the installation once the app's screen is back in front, both in one app run within a **10-minute setup window**; nothing stored. The reinstall is skipped when Android already lists the app as its own installer (2026-12-09) |
+| Users table | None: Entra owns the users; sessions kept the display name (2026-12-11) | A table of the users seen at sign-in and refresh, which sessions refer to, for current names in history (§5.12, §8.5; 2026-12-12) |
 
 ### 15.2 Rejected alternatives
 Don't propose these again without a new reason.
@@ -2876,14 +2889,12 @@ Repository layout, tooling, CI, migrations, libraries, thumbnail format, file na
 health checks, translation libraries and where the Entra credential is kept were decided in §14.
 Still open for the implementation stage:
 - Physical database schema, reviewed with each milestone (sessions and sign-in attempts agreed
-  2026-12-11, M2).
+  2026-12-11, M2; franchises, stores, users and the history log 2026-12-12, M3).
 - Release mechanics (§14.1, §14.6): how the merge finds the images its pull request's last commit built
   (the merge keeps the source tree); how the change check compares with the last release; the deploy
   script; how long the deploy waits for the health endpoint; how far back a rollback may go once
   migrations have run; how staging APKs are numbered (they are built before a version exists, e.g. from
   the workflow's run number, which always increases).
-- History: resolving ids (a LEFT JOIN per `entity_type`, or a second lookup query); an optional
-  structured `details` field; how current user names are known (e.g. a table of users seen at sign-in).
 - API design (in the OpenAPI files, §14.1): paths, payloads, SSE event names, error codes, versioning
   scheme of the TV endpoints. The admin API's conventions are agreed (§14.2, 2026-12-09); each
   milestone's endpoints are reviewed with it (sign-in and session: 2026-12-11, §4.3).

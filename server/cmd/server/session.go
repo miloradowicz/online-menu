@@ -172,11 +172,18 @@ func (h *adminHandlers) SignInCallback(ctx context.Context, req adminapi.SignInC
 	}
 	token, hash := auth.NewToken()
 	role := auth.RoleFromClaim(id.Roles)
-	if err := q.CreateSession(ctx, queries.CreateSessionParams{
-		ID: sessionID, TokenHash: hash, UserID: id.UserID, UserName: id.Name, Role: role,
-		CsrfToken: auth.NewCSRFToken(), RefreshToken: h.sealer.Seal(id.RefreshToken, sessionID),
-		CreatedAt: now, ExpiresAt: now.Add(auth.SessionLifetime),
-		RoleCheckedAt: now, RefreshDueAt: now.Add(auth.RefreshInterval),
+	// The user, with the name this sign-in gave, and their session, together.
+	if err := pgx.BeginFunc(ctx, h.pool, func(tx pgx.Tx) error {
+		q := queries.New(tx)
+		if err := q.SaveUser(ctx, queries.SaveUserParams{ID: id.UserID, Name: id.Name, SeenAt: now}); err != nil {
+			return err
+		}
+		return q.CreateSession(ctx, queries.CreateSessionParams{
+			ID: sessionID, TokenHash: hash, UserID: id.UserID, Role: role,
+			CsrfToken: auth.NewCSRFToken(), RefreshToken: h.sealer.Seal(id.RefreshToken, sessionID),
+			CreatedAt: now, ExpiresAt: now.Add(auth.SessionLifetime),
+			RoleCheckedAt: now, RefreshDueAt: now.Add(auth.RefreshInterval),
+		})
 	}); err != nil {
 		return failed(adminapi.SignInErrorUnavailable, "the database doesn't answer", "err", err)
 	}

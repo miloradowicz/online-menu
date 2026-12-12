@@ -112,7 +112,7 @@ func TestRefreshRound(t *testing.T) {
 	beforePromoted, _ := sessionOf(t, st.s, promoted)
 	beforeNotDue, _ := sessionOf(t, st.s, notDue)
 
-	st.idp.SetRoles(managerID, fakeidp.RoleAdmin)
+	st.idp.AddUser(fakeidp.User{ID: managerID, Name: "Mia Renamed", Roles: []string{fakeidp.RoleAdmin}}) // made Admin, and renamed
 	st.idp.SetRoles(bothID, fakeidp.RoleMenuManager)
 	st.idp.SetDisabled(disabledID, true)
 	makeDue(t, st.s, admin, promoted, demoted, noRole, disabled, unsealable)
@@ -154,8 +154,11 @@ func TestRefreshRound(t *testing.T) {
 	if token, err := st.s.refresher.sealer.Open(after.RefreshToken, after.ID); err != nil || token == "" {
 		t.Errorf("the stored refresh token doesn't decrypt for its session: %v", err)
 	}
-	if p, _ := sessionOf(t, st.s, promoted); p.UserName != beforePromoted.UserName || p.CsrfToken != beforePromoted.CsrfToken || !p.ExpiresAt.Equal(beforePromoted.ExpiresAt) {
-		t.Error("a refresh changed the name, the CSRF token or the expiry")
+	if p, _ := sessionOf(t, st.s, promoted); p.CsrfToken != beforePromoted.CsrfToken || !p.ExpiresAt.Equal(beforePromoted.ExpiresAt) {
+		t.Error("a refresh changed the CSRF token or the expiry")
+	}
+	if got := userName(t, st.s, managerID); got != "Mia Renamed" {
+		t.Errorf("after a refresh the user is named %q, want the name Microsoft now gives", got)
 	}
 
 	for name, cookie := range map[string]string{
@@ -190,7 +193,7 @@ func TestRefreshOutage(t *testing.T) {
 	st := startSignIn(t)
 	cookie := signedIn(t, st, managerID)
 	before, _ := sessionOf(t, st.s, cookie)
-	st.idp.SetRoles(managerID, fakeidp.RoleAdmin)
+	st.idp.AddUser(fakeidp.User{ID: managerID, Name: "Mia Renamed", Roles: []string{fakeidp.RoleAdmin}}) // made Admin, and renamed
 	makeDue(t, st.s, cookie)
 
 	st.idp.SetOutage(true)

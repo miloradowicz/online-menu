@@ -19,11 +19,30 @@ type Franchise struct {
 	Revision    int32
 }
 
+type History struct {
+	ID            uuid.UUID
+	At            time.Time
+	Action        string
+	EntityType    string
+	EntityID      uuid.UUID
+	EntityName    string
+	EntityNameKey string
+	FranchiseID   *uuid.UUID
+	FranchiseName *string
+	StoreID       *uuid.UUID
+	StoreName     *string
+	UserID        *uuid.UUID
+	UserName      *string
+	CausedBy      *uuid.UUID
+	OldValue      []byte
+	NewValue      []byte
+	Details       []byte
+}
+
 type Session struct {
 	ID            uuid.UUID
 	TokenHash     []byte
 	UserID        uuid.UUID
-	UserName      string
 	Role          *string
 	CsrfToken     string
 	RefreshToken  []byte
@@ -50,4 +69,10 @@ type Store struct {
 	Description *string
 	Status      string
 	Revision    int32
+}
+
+type User struct {
+	ID     uuid.UUID
+	Name   string
+	SeenAt time.Time
 }

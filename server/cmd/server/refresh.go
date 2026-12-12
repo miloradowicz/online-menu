@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/miloradowicz/online-tv-menu/server/internal/auth"
@@ -98,8 +99,15 @@ func (r *refresher) refresh(ctx context.Context, q *queries.Queries, s queries.D
 	if role == nil {
 		return end("the user has no role any more")
 	}
-	return q.SetRefreshed(ctx, queries.SetRefreshedParams{
-		ID: s.ID, Role: role, UserName: id.Name, RefreshToken: r.sealer.Seal(id.RefreshToken, s.ID),
-		RoleCheckedAt: now, RefreshDueAt: now.Add(auth.RefreshInterval),
+	// The name, as Microsoft now gives it, and the session's new role and token, together.
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		q := queries.New(tx)
+		if err := q.SaveUser(ctx, queries.SaveUserParams{ID: s.UserID, Name: id.Name, SeenAt: now}); err != nil {
+			return err
+		}
+		return q.SetRefreshed(ctx, queries.SetRefreshedParams{
+			ID: s.ID, Role: role, RefreshToken: r.sealer.Seal(id.RefreshToken, s.ID),
+			RoleCheckedAt: now, RefreshDueAt: now.Add(auth.RefreshInterval),
+		})
 	})
 }

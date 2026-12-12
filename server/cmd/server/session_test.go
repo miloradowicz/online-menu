@@ -167,6 +167,17 @@ func (b *browser) signIn(returnTo string) string {
 }
 
 // sessions returns every session row.
+// userName is the name the users table holds for the user with object ID id ("" if none).
+func userName(t *testing.T, s *server, id string) string {
+	t.Helper()
+	var name string
+	err := s.pool.QueryRow(t.Context(), "SELECT name FROM users WHERE id = $1", id).Scan(&name)
+	if err != nil && err != pgx.ErrNoRows {
+		t.Fatal(err)
+	}
+	return name
+}
+
 func sessions(t *testing.T, s *server) []queries.Session {
 	t.Helper()
 	rows, err := s.pool.Query(t.Context(), "SELECT * FROM sessions ORDER BY created_at")
@@ -250,8 +261,8 @@ func TestSignIn(t *testing.T) {
 	if got.ID.Version() != 7 {
 		t.Errorf("session id %s is UUID version %d, want 7", got.ID, got.ID.Version())
 	}
-	if got.UserID.String() != adminID || got.UserName != "Ada Admin" || deref(got.Role) != auth.RoleAdmin {
-		t.Errorf("session user %s %q role %q, want the Admin", got.UserID, got.UserName, deref(got.Role))
+	if name := userName(t, st.s, got.UserID.String()); got.UserID.String() != adminID || name != "Ada Admin" || deref(got.Role) != auth.RoleAdmin {
+		t.Errorf("session user %s %q role %q, want the Admin", got.UserID, name, deref(got.Role))
 	}
 	if len(got.CsrfToken) < 26 {
 		t.Errorf("CSRF token %q, want 128 random bits", got.CsrfToken)

@@ -14,16 +14,15 @@ import (
 
 const createSession = `-- name: CreateSession :exec
 INSERT INTO sessions (
-    id, token_hash, user_id, user_name, role, csrf_token, refresh_token,
+    id, token_hash, user_id, role, csrf_token, refresh_token,
     created_at, expires_at, role_checked_at, refresh_due_at
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 `
 
 type CreateSessionParams struct {
 	ID            uuid.UUID
 	TokenHash     []byte
 	UserID        uuid.UUID
-	UserName      string
 	Role          *string
 	CsrfToken     string
 	RefreshToken  []byte
@@ -33,12 +32,12 @@ type CreateSessionParams struct {
 	RefreshDueAt  time.Time
 }
 
+// Its user must be saved first, in the same transaction.
 func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) error {
 	_, err := q.db.Exec(ctx, createSession,
 		arg.ID,
 		arg.TokenHash,
 		arg.UserID,
-		arg.UserName,
 		arg.Role,
 		arg.CsrfToken,
 		arg.RefreshToken,
@@ -157,7 +156,9 @@ func (q *Queries) EndSession(ctx context.Context, id uuid.UUID) error {
 }
 
 const getSession = `-- name: GetSession :one
-SELECT id, user_id, user_name, role, csrf_token, expires_at FROM sessions WHERE token_hash = $1
+SELECT s.id, s.user_id, u.name AS user_name, s.role, s.csrf_token, s.expires_at
+FROM sessions s JOIN users u ON u.id = s.user_id
+WHERE s.token_hash = $1
 `
 
 type GetSessionRow struct {
@@ -198,26 +199,42 @@ func (q *Queries) PostponeRefresh(ctx context.Context, arg PostponeRefreshParams
 	return err
 }
 
+const saveUser = `-- name: SaveUser :exec
+INSERT INTO users (id, name, seen_at) VALUES ($1, $2, $3)
+ON CONFLICT (id) DO UPDATE SET name = excluded.name, seen_at = excluded.seen_at
+`
+
+type SaveUserParams struct {
+	ID     uuid.UUID
+	Name   string
+	SeenAt time.Time
+}
+
+// A user as a sign-in or refresh gives them: added, or their name brought up to date (SPEC §8.5).
+func (q *Queries) SaveUser(ctx context.Context, arg SaveUserParams) error {
+	_, err := q.db.Exec(ctx, saveUser, arg.ID, arg.Name, arg.SeenAt)
+	return err
+}
+
 const setRefreshed = `-- name: SetRefreshed :exec
-UPDATE sessions SET role = $2, user_name = $3, refresh_token = $4, role_checked_at = $5, refresh_due_at = $6
+UPDATE sessions SET role = $2, refresh_token = $3, role_checked_at = $4, refresh_due_at = $5
 WHERE id = $1
 `
 
 type SetRefreshedParams struct {
 	ID            uuid.UUID
 	Role          *string
-	UserName      string
 	RefreshToken  []byte
 	RoleCheckedAt time.Time
 	RefreshDueAt  time.Time
 }
 
-// A successful refresh: the role and name as the new ID token gives them, the rotated token.
+// A successful refresh: the role as the new ID token gives it, the rotated token. The name goes to
+// users (SaveUser), in the same transaction.
 func (q *Queries) SetRefreshed(ctx context.Context, arg SetRefreshedParams) error {
 	_, err := q.db.Exec(ctx, setRefreshed,
 		arg.ID,
 		arg.Role,
-		arg.UserName,
 		arg.RefreshToken,
 		arg.RoleCheckedAt,
 		arg.RefreshDueAt,

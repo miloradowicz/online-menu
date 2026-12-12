@@ -578,7 +578,19 @@ query.
   commits; of eight racers, one wins), which meets M3's concurrency criterion.
 - **T3.3** History log: table with the UPDATE/DELETE trigger, a writer used inside transactions,
   snapshots, `caused_by`, and id resolution for display (live, renamed since, deleted). Decide here
-  whether current user names need a table of users seen at sign-in (SPEC §16).
+  whether current user names need a table of users seen at sign-in (SPEC §16). Done 2026-12-12
+  (reviewed the same day; SPEC §5.12, §8.3, §8.5, §15.1): migration `00003_users_history`. A `users`
+  table (object ID, name, last seen), filled from the existing sessions; sessions refer to it and
+  lost their copy of the name; sign-in and refresh save the user with the session in one
+  transaction. The `history` table: filter columns, `details`, JSON old/new values, the System as no
+  user, a folded name for search, `caused_by` referring to the log, the paired-column checks; a
+  trigger refuses UPDATE, DELETE and TRUNCATE. `internal/history`: every §8.2 action, `Write` inside
+  the caller's transaction answering the id for cascades, and `Lookup`/`Resolve` for franchises,
+  stores and users. Tests: the trigger (M3's criterion), the checks, an entry and its cascade
+  rolled back together, the values' JSON, resolution (live, renamed since, deleted, a renamed user,
+  a user not found), the actions against SPEC §8.2, the migration's users from sessions and the
+  sessions' key, a refresh bringing a renamed user's name. Checked in the Compose setup: migrations
+  2 and 3 applied to the existing database.
 - **T3.4** Franchise operations (create, rename, description, archive with warning, un-archive,
   delete). Op-reference tests: permission, precondition, history entries.
 - **T3.5** Store operations, including move with rename and un-archive under an archived parent. Rules
